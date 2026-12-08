@@ -43,6 +43,7 @@ import AgencyReelForm from './pages/agency/AgencyReelForm'
 import AgencyDeals from './pages/agency/AgencyDeals'
 import AgencyDealForm from './pages/agency/AgencyDealForm'
 import LawyerProfile from './pages/lawyer/LawyerProfile'
+import { syncFavoritesFromApi } from './utils/favorites'
 import {
   clearSession,
   getSession,
@@ -78,6 +79,17 @@ export default function App() {
   const navigate = useNavigate()
   const [buyerGuideOpen, setBuyerGuideOpen] = useState(false)
   const loadSyncedRef = useRef(false)
+  const favoritesSyncedRef = useRef('')
+
+  useEffect(() => {
+    if (!isUser || !session.accessToken) return
+    const key = String(session.accountId || session.accessToken)
+    if (favoritesSyncedRef.current === key) return
+    favoritesSyncedRef.current = key
+    syncFavoritesFromApi().catch(() => {
+      favoritesSyncedRef.current = ''
+    })
+  }, [isUser, session.accessToken, session.accountId])
 
   useEffect(() => {
     function onPopState() {

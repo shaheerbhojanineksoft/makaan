@@ -6,6 +6,14 @@ export function getWebApiBaseUrl() {
   return API_BASE_URL
 }
 
+/** Strip any existing scheme and always send `Bearer <jwt>`. */
+export function toBearerAuthorization(token) {
+  const raw = String(token || '').trim()
+  if (!raw) return ''
+  const jwt = raw.replace(/^bearer\s+/i, '').trim()
+  return jwt ? `Bearer ${jwt}` : ''
+}
+
 export async function webApi(path, options = {}) {
   if (!API_BASE_URL) {
     throw new Error('VITE_WEB_API_URL is not configured')
@@ -18,9 +26,9 @@ export async function webApi(path, options = {}) {
   }
 
   if (auth) {
-    const token = accessToken || getAccessToken()
-    if (!token) throw new Error('You are not signed in')
-    headers.Authorization = `Bearer ${token}`
+    const authorization = toBearerAuthorization(accessToken || getAccessToken())
+    if (!authorization) throw new Error('You are not signed in')
+    headers.Authorization = authorization
   }
 
   const response = await fetch(`${API_BASE_URL}${path}`, {

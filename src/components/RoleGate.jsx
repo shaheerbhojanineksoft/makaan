@@ -4,6 +4,7 @@ import { ArrowLeft, Building2, Scale, UserRound } from 'lucide-react'
 import Logo from './ui/Logo'
 import Toast from './ui/Toast'
 import { webApi } from '../utils/api'
+import { syncFavoritesFromApi } from '../utils/favorites'
 import { mountGoogleButton } from '../utils/googleAuth'
 import { enterFromGoogleAuth } from '../utils/session'
 
@@ -82,6 +83,13 @@ export default function RoleGate({ open, onSignedIn }) {
                 body: JSON.stringify({ idToken, type }),
               })
               const role = enterFromGoogleAuth(data)
+              if (role === 'user') {
+                try {
+                  await syncFavoritesFromApi()
+                } catch {
+                  // hearts can sync later on favourites page
+                }
+              }
               onSignedIn?.(role)
             } catch (err) {
               setToast(err?.message || 'Google sign-in failed. Please try again.')

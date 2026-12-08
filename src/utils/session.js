@@ -119,8 +119,12 @@ export function enterFromGoogleAuth(data) {
   const account = data?.account || {}
   const type = account.type
   const accountId = account._id ? String(account._id) : null
+  // Always store raw JWT — Authorization scheme is added by webApi
+  const accessToken = String(data?.accessToken || '')
+    .trim()
+    .replace(/^bearer\s+/i, '')
   const auth = {
-    accessToken: data?.accessToken || '',
+    accessToken,
     expiresIn: data?.expiresIn || '',
     accountId,
     account,
