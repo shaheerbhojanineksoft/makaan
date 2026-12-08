@@ -1,8 +1,9 @@
-import { useState } from 'react'
-import { Link, useNavigate, useOutletContext } from 'react-router-dom'
-import { ArrowLeft, Plus, Trash2 } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { ArrowLeft, Check, Plus, Trash2, X } from 'lucide-react'
 
-import { createAgencyDeal } from '../../utils/agencyDealsStore'
+import { webApi } from '../../utils/api'
+import { formatPKR } from '../../utils/format'
 
 const FIELD =
   'mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-800 outline-none focus:border-brand/40 focus:ring-2 focus:ring-brand/15'
@@ -44,11 +45,52 @@ const EMPTY = {
   expenses: [{ key: '', value: '' }],
 }
 
+function sumBrokerCommissions(brokers) {
+  return (brokers || []).reduce((sum, item) => {
+    if (!String(item.name || '').trim()) return sum
+    return sum + (Number(item.commission) || 0)
+  }, 0)
+}
+
+function sumExpenses(expenses) {
+  return (expenses || []).reduce((sum, item) => {
+    if (!String(item.key || '').trim()) return sum
+    return sum + (Number(item.value) || 0)
+  }, 0)
+}
+
 export default function AgencyDealForm() {
   const navigate = useNavigate()
-  const { agencyId } = useOutletContext()
   const [form, setForm] = useState(EMPTY)
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const brokerageAmount = Number(form.brokerageAmount) || 0
+  const namedBrokers = useMemo(
+    () =>
+      (form.brokers || [])
+        .map((item) => ({
+          name: String(item.name || '').trim(),
+          commission: Number(item.commission) || 0,
+        }))
+        .filter((item) => item.name),
+    [form.brokers],
+  )
+  const brokersTotal = useMemo(() => sumBrokerCommissions(form.brokers), [form.brokers])
+  const expensesTotal = useMemo(() => sumExpenses(form.expenses), [form.expenses])
+  const allocatedTotal = brokersTotal + expensesTotal
+  const remaining = brokerageAmount - allocatedTotal
+  const isFullyDivided = brokerageAmount > 0 && remaining === 0
+  const namedExpenses = useMemo(
+    () =>
+      (form.expenses || [])
+        .map((item) => ({
+          key: String(item.key || '').trim(),
+          value: Number(item.value) || 0,
+        }))
+        .filter((item) => item.key),
+    [form.expenses],
+  )
 
   function set(key, value) {
     setForm((prev) => ({ ...prev, [key]: value }))
@@ -93,7 +135,7 @@ export default function AgencyDealForm() {
     })
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault()
     setError('')
 
@@ -126,28 +168,54 @@ export default function AgencyDealForm() {
       return
     }
 
-    createAgencyDeal(agencyId, {
-      dealType: form.dealType,
-      dealDate: form.dealDate,
-      client1Name: form.client1Name,
-      client2Name: form.client2Name,
-      dealOn: form.dealOn,
-      brokerageAmount: Number(form.brokerageAmount) || 0,
-      dealAmount: Number(form.dealAmount) || 0,
-      brokers: form.brokers
-        .map((item) => ({
-          name: item.name.trim(),
-          commission: Number(item.commission) || 0,
-        }))
-        .filter((item) => item.name),
-      expenses: form.expenses
-        .map((item) => ({
-          key: item.key.trim(),
-          value: Number(item.value) || 0,
-        }))
-        .filter((item) => item.key),
-    })
-    navigate('/agency/deals', { replace: true })
+    const nextBrokers = form.brokers
+      .map((item) => ({
+        name: item.name.trim(),
+        commission: Number(item.commission) || 0,
+      }))
+      .filter((item) => item.name)
+    const nextExpenses = form.expenses
+      .map((item) => ({
+        key: item.key.trim(),
+        value: Number(item.value) || 0,
+      }))
+      .filter((item) => item.key)
+
+    const brokerage = Number(form.brokerageAmount) || 0
+    const allocated =
+      sumBrokerCommissions(nextBrokers) + sumExpenses(nextExpenses)
+    if (allocated !== brokerage) {
+      const left = brokerage - allocated
+      setError(
+        left > 0
+          ? `Abhi ${formatPKR(left)} baaki hai. Brokers ya expenses mein poori brokerage lagao.`
+          : `Brokers + expenses brokerage se zyada ho gaye. Amount kam karo.`,
+      )
+      return
+    }
+
+    setSaving(true)
+    try {
+      await webApi('/deals', {
+        method: 'POST',
+        auth: true,
+        body: JSON.stringify({
+          dealType: form.dealType,
+          dealDate: form.dealDate,
+          client1Name: form.client1Name.trim(),
+          client2Name: form.client2Name.trim(),
+          dealOn: form.dealOn.trim(),
+          brokerageAmount: brokerage,
+          dealAmount: Number(form.dealAmount) || 0,
+          brokers: nextBrokers,
+          expenses: nextExpenses,
+        }),
+      })
+      navigate('/agency/deals', { replace: true })
+    } catch (err) {
+      setError(err?.message || 'Could not save deal.')
+      setSaving(false)
+    }
   }
 
   return (
@@ -355,6 +423,45 @@ export default function AgencyDealForm() {
           </div>
         </Section>
 
+        <div
+          className={`rounded-xl border px-4 py-3.5 ${
+            isFullyDivided
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <span
+              className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full ${
+                isFullyDivided ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
+              }`}
+              aria-hidden="true"
+            >
+              {isFullyDivided ? <Check className="h-4 w-4" strokeWidth={3} /> : <X className="h-4 w-4" strokeWidth={3} />}
+            </span>
+            <div className="min-w-0 flex-1 space-y-1.5 text-sm">
+              <p>
+                <span className="font-semibold">Brokerage amount received:</span>{' '}
+                {formatPKR(brokerageAmount)}
+              </p>
+              <p>
+                <span className="font-semibold">Divided between brokers:</span>{' '}
+                {namedBrokers.length
+                  ? namedBrokers
+                      .map((item) => `${item.name} ${formatPKR(item.commission)}`)
+                      .join(' · ')
+                  : '—'}
+              </p>
+              {namedExpenses.length ? (
+                <p>
+                  <span className="font-semibold">Expenses:</span>{' '}
+                  {namedExpenses.map((item) => `${item.key} ${formatPKR(item.value)}`).join(' · ')}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </div>
+
         {error ? <p className="text-sm font-bold text-rose-600">{error}</p> : null}
 
         <div className="flex flex-wrap justify-end gap-3 pt-1">
@@ -366,9 +473,10 @@ export default function AgencyDealForm() {
           </Link>
           <button
             type="submit"
-            className="inline-flex items-center justify-center rounded-xl bg-brand px-6 py-3 text-sm font-bold text-white shadow-lg shadow-brand/20 transition hover:bg-brand-dark"
+            disabled={saving || remaining !== 0}
+            className="inline-flex items-center justify-center rounded-xl bg-brand px-6 py-3 text-sm font-bold text-white shadow-lg shadow-brand/20 transition hover:bg-brand-dark disabled:opacity-60"
           >
-            Save deal
+            {saving ? 'Saving…' : 'Save deal'}
           </button>
         </div>
       </form>

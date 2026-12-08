@@ -1,8 +1,15 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowLeft, MapPin, MessageCircle, Phone, Scale } from 'lucide-react'
 
-import { getLawyerCities, getLawyersByCity } from '../data/lawyers'
+import { CITIES } from '../data/filters'
+import { webApi } from '../utils/api'
+
+const AVATAR_FALLBACK =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect fill="#e8f0ec" width="128" height="128"/><circle cx="64" cy="48" r="24" fill="#1f6b4a"/><path fill="#1f6b4a" d="M20 112c8-28 28-40 44-40s36 12 44 40"/></svg>`,
+  )
 
 function telHref(phone) {
   return `tel:${String(phone).replace(/\s/g, '')}`
@@ -16,54 +23,108 @@ function waHref(phone) {
 }
 
 function LawyerCard({ lawyer }) {
+  const avatar = lawyer.avatar || lawyer.profilePicture || AVATAR_FALLBACK
+  const callPhone = lawyer.phone || lawyer.whatsapp
+  const whatsapp = lawyer.whatsapp || lawyer.phone
+
   return (
-    <article className="flex flex-col rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgb(15_23_42/0.04)] sm:p-6">
-      <div className="flex items-start gap-3">
+    <article className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgb(15_23_42/0.04)] sm:p-6">
+      <div className="flex min-w-0 items-start gap-3">
         <img
-          src={lawyer.avatar}
+          src={avatar}
           alt=""
           className="h-16 w-16 shrink-0 rounded-full object-cover ring-2 ring-brand/15"
         />
-        <div className="min-w-0">
-          <h2 className="font-display text-xl font-extrabold text-slate-900">{lawyer.name}</h2>
-          <p className="mt-1 inline-flex items-center gap-1 text-xs font-bold text-slate-500">
-            <MapPin className="h-3.5 w-3.5 text-brand" />
-            {lawyer.city}
-          </p>
-          <p className="mt-1.5 text-sm font-semibold text-brand">{lawyer.specialty}</p>
+        <div className="min-w-0 flex-1">
+          <h2 className="font-display text-xl font-extrabold break-words text-slate-900">
+            {lawyer.name}
+          </h2>
+          {lawyer.city ? (
+            <p className="mt-1 inline-flex max-w-full items-center gap-1 text-xs font-bold text-slate-500">
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-brand" />
+              <span className="min-w-0 break-words">{lawyer.city}</span>
+            </p>
+          ) : null}
+          {lawyer.specialty ? (
+            <p className="mt-1.5 text-sm font-semibold break-words text-brand">{lawyer.specialty}</p>
+          ) : null}
         </div>
       </div>
 
-      <p className="mt-4 flex-1 text-sm leading-relaxed whitespace-pre-line text-slate-600">
-        {lawyer.bio}
-      </p>
+      {lawyer.bio ? (
+        <p className="mt-4 min-w-0 flex-1 text-sm leading-relaxed break-words whitespace-pre-wrap text-slate-600 [overflow-wrap:anywhere]">
+          {lawyer.bio}
+        </p>
+      ) : (
+        <p className="mt-4 flex-1 text-sm leading-relaxed text-slate-400">
+          Profile details coming soon.
+        </p>
+      )}
 
       <div className="mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
-        <a
-          href={telHref(lawyer.phone)}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-brand/20 transition hover:bg-brand-dark"
-        >
-          <Phone className="h-4 w-4" />
-          Call
-        </a>
-        <a
-          href={waHref(lawyer.whatsapp)}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-bold text-emerald-800 transition hover:bg-emerald-100"
-        >
-          <MessageCircle className="h-4 w-4" />
-          WhatsApp
-        </a>
+        {callPhone ? (
+          <a
+            href={telHref(callPhone)}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-brand/20 transition hover:bg-brand-dark"
+          >
+            <Phone className="h-4 w-4" />
+            Call
+          </a>
+        ) : null}
+        {whatsapp ? (
+          <a
+            href={waHref(whatsapp)}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-bold text-emerald-800 transition hover:bg-emerald-100"
+          >
+            <MessageCircle className="h-4 w-4" />
+            WhatsApp
+          </a>
+        ) : null}
       </div>
     </article>
   )
 }
 
 export default function TrustedLawyers() {
-  const cities = useMemo(() => getLawyerCities(), [])
+  const cities = CITIES
   const [city, setCity] = useState('All')
-  const lawyers = useMemo(() => getLawyersByCity(city), [city])
+  const [allLawyers, setAllLawyers] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const rows = await webApi('/lawyers')
+        if (cancelled) return
+        setAllLawyers(Array.isArray(rows) ? rows : [])
+      } catch (err) {
+        if (cancelled) return
+        setAllLawyers([])
+        setError(err?.message || 'Could not load lawyers.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const lawyers = useMemo(() => {
+    if (!city || city === 'All') return allLawyers
+    const needle = city.trim().toLowerCase()
+    return allLawyers.filter(
+      (lawyer) => String(lawyer.city || lawyer.location || '').trim().toLowerCase() === needle,
+    )
+  }, [allLawyers, city])
 
   return (
     <div className="bg-offwhite">
@@ -114,24 +175,34 @@ export default function TrustedLawyers() {
       </section>
 
       <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
-        <p className="mb-4 text-sm font-semibold text-slate-500">
-          Showing <span className="font-extrabold text-slate-800">{lawyers.length}</span> lawyer
-          {lawyers.length === 1 ? '' : 's'}
-          {city !== 'All' ? ` in ${city}` : ''}
-        </p>
-
-        <div className="grid gap-5 lg:grid-cols-2">
-          {lawyers.map((lawyer) => (
-            <LawyerCard key={lawyer.id} lawyer={lawyer} />
-          ))}
-        </div>
-
-        {lawyers.length === 0 && (
-          <div className="rounded-2xl border border-slate-200/80 bg-white px-6 py-12 text-center">
-            <p className="text-sm font-semibold text-slate-500">
-              No lawyers listed for this city yet. Try another city.
-            </p>
+        {loading ? (
+          <p className="text-sm font-semibold text-slate-500">Loading lawyers…</p>
+        ) : error ? (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-6 py-8 text-center">
+            <p className="text-sm font-semibold text-rose-700">{error}</p>
           </div>
+        ) : (
+          <>
+            <p className="mb-4 text-sm font-semibold text-slate-500">
+              Showing <span className="font-extrabold text-slate-800">{lawyers.length}</span> lawyer
+              {lawyers.length === 1 ? '' : 's'}
+              {city !== 'All' ? ` in ${city}` : ''}
+            </p>
+
+            <div className="grid gap-5 lg:grid-cols-2">
+              {lawyers.map((lawyer) => (
+                <LawyerCard key={lawyer.id || lawyer._id} lawyer={lawyer} />
+              ))}
+            </div>
+
+            {lawyers.length === 0 && (
+              <div className="rounded-2xl border border-slate-200/80 bg-white px-6 py-12 text-center">
+                <p className="text-sm font-semibold text-slate-500">
+                  No lawyers listed for this city yet. Try another city.
+                </p>
+              </div>
+            )}
+          </>
         )}
       </section>
     </div>

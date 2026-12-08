@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 
 import PropertyCard from '../components/PropertyCard'
+import { CITIES } from '../data/filters'
 import { getMergedProperties, useAgencyStore } from '../utils/agencyStore'
 import { formatPKR } from '../utils/format'
 
@@ -71,7 +72,7 @@ const INITIAL_FILTERS = {
 
 function catalogMeta(catalog) {
   return {
-    cities: [...new Set(catalog.map((p) => p.city))].sort(),
+    cities: CITIES,
     propertyTypes: [...new Set(catalog.map((p) => p.propertyType))].sort(),
   }
 }

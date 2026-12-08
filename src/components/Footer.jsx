@@ -1,7 +1,10 @@
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Facebook, Instagram, Linkedin, Mail, MapPin, Phone, Scale, Youtube } from 'lucide-react'
 import Logo from './ui/Logo'
 import { SITE } from '../data/siteConfig'
+import { webApi } from '../utils/api'
+import { updateSessionAccount, useSession } from '../utils/session'
 
 const SOCIALS = [
   { label: 'Facebook', icon: Facebook, href: 'https://facebook.com' },
@@ -9,6 +12,8 @@ const SOCIALS = [
   { label: 'LinkedIn', icon: Linkedin, href: 'https://linkedin.com' },
   { label: 'YouTube', icon: Youtube, href: 'https://youtube.com' },
 ]
+
+const DEFAULT_ADDRESS = 'Head Office: Shahrah-e-Faisal, Karachi, Pakistan'
 
 function ContactRow({ icon: Icon, children }) {
   return (
@@ -23,7 +28,101 @@ function ContactRow({ icon: Icon, children }) {
   )
 }
 
+function pickText(...values) {
+  for (const value of values) {
+    const text = String(value || '').trim()
+    if (text) return text
+  }
+  return ''
+}
+
 export default function Footer() {
+  const session = useSession()
+  const sessionEmail =
+    session.role === 'user' ? String(session.account?.email || '').trim() : ''
+
+  const [contact, setContact] = useState({
+    phone: SITE.supportPhone,
+    email: SITE.supportEmail,
+    address: DEFAULT_ADDRESS,
+  })
+  const [alertEmail, setAlertEmail] = useState(sessionEmail)
+  const [subscribing, setSubscribing] = useState(false)
+  const [subscribeMessage, setSubscribeMessage] = useState('')
+  const [subscribeError, setSubscribeError] = useState('')
+
+  useEffect(() => {
+    setAlertEmail(sessionEmail)
+  }, [sessionEmail])
+
+  useEffect(() => {
+    let cancelled = false
+
+    ;(async () => {
+      try {
+        const admin = await webApi('/admin')
+        if (cancelled || !admin) return
+
+        setContact({
+          phone: pickText(admin.phone, SITE.supportPhone),
+          email: pickText(admin.email, SITE.supportEmail),
+          address: pickText(admin.address, admin.location, DEFAULT_ADDRESS),
+        })
+      } catch {
+        /* keep static fallbacks */
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const phoneHref = `tel:${contact.phone.replace(/\s/g, '')}`
+  const alreadySubscribed =
+    session.role === 'user' && Boolean(session.account?.isAlert)
+
+  async function handleSubscribe(event) {
+    event.preventDefault()
+    setSubscribeMessage('')
+    setSubscribeError('')
+
+    const email = alertEmail.trim()
+    if (!email) {
+      setSubscribeError('Please enter your email.')
+      return
+    }
+
+    if (session.role !== 'user' || !session.accessToken) {
+      setSubscribeError('Sign in as a user to subscribe to property alerts.')
+      return
+    }
+
+    if (alreadySubscribed) {
+      setSubscribeMessage('You are already subscribed to property alerts.')
+      return
+    }
+
+    setSubscribing(true)
+    try {
+      const updated = await webApi('/alerts/subscribe', {
+        method: 'POST',
+        auth: true,
+        body: JSON.stringify({ email }),
+      })
+      updateSessionAccount({
+        ...(updated || {}),
+        isAlert: true,
+        email: updated?.email || email,
+      })
+      setSubscribeMessage('Subscribed — you will get property alerts.')
+    } catch (err) {
+      setSubscribeError(err?.message || 'Could not subscribe. Please try again.')
+    } finally {
+      setSubscribing(false)
+    }
+  }
+
   return (
     <footer className="relative isolate overflow-hidden bg-brand text-white">
       <div
@@ -61,20 +160,17 @@ export default function Footer() {
 
           <ul className="mt-5 space-y-3">
             <ContactRow icon={Phone}>
-              <a
-                href={`tel:${SITE.supportPhone.replace(/\s/g, '')}`}
-                className="transition hover:text-white"
-              >
-                {SITE.supportPhone}
+              <a href={phoneHref} className="transition hover:text-white">
+                {contact.phone}
               </a>
             </ContactRow>
             <ContactRow icon={Mail}>
-              <a href={`mailto:${SITE.supportEmail}`} className="break-all transition hover:text-white">
-                {SITE.supportEmail}
+              <a href={`mailto:${contact.email}`} className="break-all transition hover:text-white">
+                {contact.email}
               </a>
             </ContactRow>
             <ContactRow icon={MapPin}>
-              <span>Head Office: Shahrah-e-Faisal, Karachi, Pakistan</span>
+              <span>{contact.address}</span>
             </ContactRow>
             <ContactRow icon={Scale}>
               <Link to="/trusted-lawyers" className="transition hover:text-white">
@@ -113,10 +209,7 @@ export default function Footer() {
 
           <form
             className="mt-5 flex max-w-[16.5rem] flex-col gap-2"
-            onSubmit={(event) => {
-              event.preventDefault()
-              /* TODO: POST /api/newsletter */
-            }}
+            onSubmit={handleSubscribe}
           >
             <label className="sr-only" htmlFor="footer-email">
               Email address
@@ -125,15 +218,28 @@ export default function Footer() {
               id="footer-email"
               type="email"
               required
+              value={alertEmail}
+              onChange={(event) => {
+                setAlertEmail(event.target.value)
+                setSubscribeMessage('')
+                setSubscribeError('')
+              }}
               placeholder="you@example.com"
               className="h-10 w-full rounded-lg border border-white/20 bg-white/10 px-3 text-sm leading-none text-white placeholder:text-brand-soft/50 outline-none transition focus:border-white/40 focus:bg-white/15"
             />
             <button
               type="submit"
-              className="h-10 w-full rounded-lg bg-white px-4 text-sm font-extrabold text-brand shadow-md shadow-brand-dark/25 transition hover:bg-brand-soft"
+              disabled={subscribing || alreadySubscribed}
+              className="h-10 w-full rounded-lg bg-white px-4 text-sm font-extrabold text-brand shadow-md shadow-brand-dark/25 transition hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-70"
             >
-              Subscribe
+              {alreadySubscribed ? 'Subscribed' : subscribing ? 'Subscribing…' : 'Subscribe'}
             </button>
+            {subscribeMessage ? (
+              <p className="text-xs font-semibold text-brand-soft">{subscribeMessage}</p>
+            ) : null}
+            {subscribeError ? (
+              <p className="text-xs font-semibold text-rose-200">{subscribeError}</p>
+            ) : null}
           </form>
         </div>
       </div>

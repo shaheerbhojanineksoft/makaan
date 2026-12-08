@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, CheckCircle2, ImagePlus, Plus, Save, X } from 'lucide-react'
 
@@ -6,9 +6,11 @@ import {
   DEMO_AGENCY_AGENT_ID,
   createRecommendationId,
   getRecommendationById,
+  RECOMMENDATION_CATEGORIES,
   upsertRecommendation,
 } from '../data/recommendations'
 import { CITIES } from '../data/filters'
+import { webApi } from '../utils/api'
 import { getSession } from '../utils/session'
 
 const FIELD =
@@ -16,14 +18,7 @@ const FIELD =
 
 const MAX_CONTENT = 3
 
-const CATEGORY_OPTIONS = [
-  'All Recommendations',
-  'Upcoming Projects',
-  'Trending Projects',
-  'High-Demand Locations',
-  'Investment Opportunities',
-  'Market Insights',
-]
+const CATEGORY_OPTIONS = [...RECOMMENDATION_CATEGORIES]
 
 const EMPTY = {
   image: '',
@@ -64,13 +59,25 @@ function normalizeContent(existing) {
       value: item.value || '',
     }))
   }
-  // Migrate older recommendation fields into content blocks
   const legacy = [
     { heading: 'Why we recommend it', value: existing?.whyRecommend || '' },
     { heading: 'Market insights', value: existing?.marketInsights || '' },
     { heading: 'Future prospects', value: existing?.futureProspects || existing?.description || '' },
   ].filter((item) => item.value.trim())
   return legacy.length ? legacy.slice(0, MAX_CONTENT) : [{ heading: '', value: '' }]
+}
+
+function toForm(existing) {
+  if (!existing) return EMPTY
+  return {
+    image: existing.image || existing.coverImage || '',
+    title: existing.title || '',
+    projectName: existing.projectName || '',
+    location: existing.location || '',
+    city: existing.city || 'Karachi',
+    category: existing.category || 'Market Insights',
+    content: normalizeContent(existing),
+  }
 }
 
 /**
@@ -85,23 +92,54 @@ export default function CreateRecommendation() {
   const listPath = inAgencyPanel ? '/agency/recommendations' : '/my-recommendations'
   const session = getSession()
   const agencyAgentId = session.agencyId || DEMO_AGENCY_AGENT_ID
-  const existing = id ? getRecommendationById(id) : null
+  const isEdit = Boolean(id)
 
-  const initial = useMemo(() => {
-    if (!existing) return EMPTY
-    return {
-      image: existing.image || existing.coverImage || '',
-      title: existing.title || '',
-      projectName: existing.projectName || '',
-      location: existing.location || '',
-      city: existing.city || 'Karachi',
-      category: existing.category || 'Market Insights',
-      content: normalizeContent(existing),
-    }
-  }, [existing])
-
-  const [form, setForm] = useState(initial)
+  const [form, setForm] = useState(() => EMPTY)
+  const [loading, setLoading] = useState(isEdit && inAgencyPanel)
+  const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (!isEdit) {
+      setForm(EMPTY)
+      setLoading(false)
+      setLoadError('')
+      return
+    }
+
+    if (!inAgencyPanel) {
+      const existing = getRecommendationById(id)
+      setForm(toForm(existing))
+      setLoadError(existing ? '' : 'Recommendation not found')
+      setLoading(false)
+      return
+    }
+
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setLoadError('')
+      try {
+        const data = await webApi(`/recommendations/${id}`, { auth: true })
+        if (!cancelled) {
+          if (data?.status && data.status !== 'draft') {
+            setLoadError('Only draft recommendations can be edited.')
+          } else {
+            setForm(toForm(data))
+          }
+        }
+      } catch (err) {
+        if (!cancelled) setLoadError(err?.message || 'Recommendation not found')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [id, isEdit, inAgencyPanel])
 
   function set(key, value) {
     setForm((current) => ({ ...current, [key]: value }))
@@ -131,7 +169,7 @@ export default function CreateRecommendation() {
     })
   }
 
-  function buildPayload(status) {
+  function buildApiPayload(status) {
     if (!form.image.trim()) {
       setError('Upload 1 recommendation image.')
       return null
@@ -158,42 +196,96 @@ export default function CreateRecommendation() {
       return null
     }
 
-    const now = new Date().toISOString().slice(0, 10)
-    const image = form.image.trim()
-
     return {
-      id: existing?.id || createRecommendationId(),
-      image,
-      coverImage: image,
-      gallery: [image],
+      image: form.image.trim(),
       title: form.title.trim(),
       projectName: form.projectName.trim(),
       location: form.location.trim(),
       city: form.city.trim(),
       category: form.category,
       content,
-      // Keep public detail fallbacks filled from content
-      description: content.map((item) => item.value).join('\n\n'),
-      whyRecommend: content[0]?.value || '',
-      marketInsights: content[1]?.value || '',
-      futureProspects: content[2]?.value || '',
-      projectType: existing?.projectType || 'Residential',
-      demandLevel: existing?.demandLevel || 'Medium',
-      agentId: existing?.agentId || agencyAgentId,
       status,
-      publishedAt: status === 'published' ? now : existing?.publishedAt || '',
-      createdAt: existing?.createdAt || now,
-      updatedAt: now,
-      rejectionReason: status === 'pending' ? '' : existing?.rejectionReason || '',
     }
   }
 
-  function save(status) {
+  function buildLocalPayload(status) {
+    const apiPayload = buildApiPayload(status)
+    if (!apiPayload) return null
+    const now = new Date().toISOString().slice(0, 10)
+    const existing = id ? getRecommendationById(id) : null
+    return {
+      id: existing?.id || createRecommendationId(),
+      ...apiPayload,
+      coverImage: apiPayload.image,
+      gallery: [apiPayload.image],
+      description: apiPayload.content.map((item) => item.value).join('\n\n'),
+      whyRecommend: apiPayload.content[0]?.value || '',
+      marketInsights: apiPayload.content[1]?.value || '',
+      futureProspects: apiPayload.content[2]?.value || '',
+      projectType: existing?.projectType || 'Residential',
+      demandLevel: existing?.demandLevel || 'Medium',
+      agentId: existing?.agentId || agencyAgentId,
+      publishedAt: status === 'published' ? now : existing?.publishedAt || '',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+      rejectionReason: '',
+    }
+  }
+
+  async function save(status) {
+    if (submitting) return
     setError('')
-    const payload = buildPayload(status)
+
+    if (inAgencyPanel) {
+      const payload = buildApiPayload(status)
+      if (!payload) return
+      setSubmitting(true)
+      try {
+        if (isEdit) {
+          await webApi(`/recommendations/${id}`, {
+            method: 'PATCH',
+            auth: true,
+            body: JSON.stringify(payload),
+          })
+        } else {
+          await webApi('/recommendations', {
+            method: 'POST',
+            auth: true,
+            body: JSON.stringify(payload),
+          })
+        }
+        navigate(listPath)
+      } catch (err) {
+        setError(err?.message || 'Could not save recommendation.')
+      } finally {
+        setSubmitting(false)
+      }
+      return
+    }
+
+    const payload = buildLocalPayload(status)
     if (!payload) return
     upsertRecommendation(payload)
     navigate(listPath)
+  }
+
+  if (loading) {
+    return (
+      <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
+        <p className="text-sm font-semibold text-slate-500">Loading recommendation…</p>
+      </div>
+    )
+  }
+
+  if (isEdit && loadError) {
+    return (
+      <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
+        <p className="font-display text-lg font-bold text-slate-900">{loadError}</p>
+        <Link to={listPath} className="mt-4 inline-block text-sm font-bold text-brand">
+          Back to recommendations
+        </Link>
+      </div>
+    )
   }
 
   return (
@@ -208,7 +300,7 @@ export default function CreateRecommendation() {
         </Link>
 
         <h1 className="mt-6 font-display text-3xl font-extrabold text-slate-900">
-          {existing ? 'Edit Recommendation' : 'Create Recommendation'}
+          {isEdit ? 'Edit Recommendation' : 'Create Recommendation'}
         </h1>
         <span className="mt-3 block h-1.5 w-20 rounded-full bg-brand" />
         <p className="mt-3 text-sm text-slate-500">
@@ -317,34 +409,32 @@ export default function CreateRecommendation() {
                   Up to {MAX_CONTENT} blocks · heading + value each · {form.content.length}/{MAX_CONTENT}
                 </p>
               </div>
-              {form.content.length < MAX_CONTENT && (
-                <button
-                  type="button"
-                  onClick={addContentBlock}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-brand/20 bg-brand-soft px-3 py-2 text-xs font-bold text-brand transition hover:bg-brand hover:text-white"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add block
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={addContentBlock}
+                disabled={form.content.length >= MAX_CONTENT}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-brand/20 bg-brand-soft px-3.5 py-2 text-xs font-bold text-brand transition hover:bg-brand hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add block
+              </button>
             </div>
 
             {form.content.map((block, index) => (
               <div
-                key={index}
-                className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4"
+                key={`block-${index}`}
+                className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/60 p-4"
               >
                 <div className="flex items-center justify-between gap-3">
-                  <p className="text-xs font-extrabold tracking-wide text-brand uppercase">
+                  <p className="text-[11px] font-extrabold tracking-wide text-brand uppercase">
                     Block {index + 1}
                   </p>
                   {form.content.length > 1 && (
                     <button
                       type="button"
                       onClick={() => removeContentBlock(index)}
-                      className="inline-flex items-center gap-1 text-xs font-bold text-rose-600 hover:underline"
+                      className="text-xs font-bold text-rose-600 hover:underline"
                     >
-                      <X className="h-3.5 w-3.5" />
                       Remove
                     </button>
                   )}
@@ -379,18 +469,20 @@ export default function CreateRecommendation() {
           <div className="flex flex-wrap gap-3 border-t border-slate-100 pt-6">
             <button
               type="button"
+              disabled={submitting}
               onClick={() => save('draft')}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50"
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
             >
               <Save className="h-4 w-4" />
-              Save as Draft
+              {submitting ? 'Saving…' : 'Save as Draft'}
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-2 rounded-xl bg-brand px-5 py-3 text-sm font-bold text-white shadow-lg shadow-brand/20 transition hover:bg-brand-dark"
+              disabled={submitting}
+              className="inline-flex items-center gap-2 rounded-xl bg-brand px-5 py-3 text-sm font-bold text-white shadow-lg shadow-brand/20 transition hover:bg-brand-dark disabled:opacity-60"
             >
               <CheckCircle2 className="h-4 w-4" />
-              Publish
+              {submitting ? 'Saving…' : 'Publish'}
             </button>
           </div>
         </form>

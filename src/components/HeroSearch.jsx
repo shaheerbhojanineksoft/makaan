@@ -13,8 +13,9 @@ import {
 } from 'lucide-react'
 import { areasForCity, CITIES, PRICE, PROPERTY_TYPES } from '../data/filters'
 import { HERO_STATS, SITE } from '../data/siteConfig'
+import { webApi } from '../utils/api'
 import { formatPKR } from '../utils/format'
-import { ASK_MAKAN_EXAMPLES, parseSearchIntent } from '../utils/parseSearchIntent'
+import { ASK_MAKAN_EXAMPLES } from '../utils/parseSearchIntent'
 import SearchableSelect from './ui/SearchableSelect'
 
 const TABS = [
@@ -125,7 +126,6 @@ export default function HeroSearch({ onSearch, showTrustStrip = true }) {
   const [askQuery, setAskQuery] = useState('')
   const [isUnderstanding, setIsUnderstanding] = useState(false)
   const [validationMessage, setValidationMessage] = useState('')
-  const understandTimer = useRef(null)
 
   const tab = TABS.find((item) => item.id === activeTab) ?? TABS[0]
   const bounds = PRICE[activeTab]
@@ -137,12 +137,6 @@ export default function HeroSearch({ onSearch, showTrustStrip = true }) {
     const { min, max } = bounds
     return Math.min(100, Math.max(0, ((maxPrice - min) / (max - min)) * 100))
   }, [bounds, maxPrice])
-
-  useEffect(() => {
-    return () => {
-      if (understandTimer.current) clearTimeout(understandTimer.current)
-    }
-  }, [])
 
   function handleModeChange(nextMode) {
     if (nextMode === searchMode) return
@@ -171,8 +165,8 @@ export default function HeroSearch({ onSearch, showTrustStrip = true }) {
 
   function handleFilterSubmit(event) {
     event.preventDefault()
-    if (!city || !propertyType) {
-      setValidationMessage('Please select a city and property type before searching.')
+    if (!city || !propertyType || maxPrice == null) {
+      setValidationMessage('Please select city, property type and budget before searching.')
       return
     }
 
@@ -185,37 +179,75 @@ export default function HeroSearch({ onSearch, showTrustStrip = true }) {
 
     setValidationMessage('')
     onSearch?.({
-      purpose: activeTab,
+      purpose: activeTab === 'rent' ? 'rent' : 'buy',
       city,
-      area,
+      area: area || '',
       propertyType,
+      budget: maxPrice,
       maxPrice,
       ...roomFilters,
       source: 'filters',
     })
   }
 
-  function runAskSearch(rawQuery) {
+  async function runAskSearch(rawQuery) {
     const query = String(rawQuery || '').trim()
     if (query.length < 4) {
-      setValidationMessage('Describe what you need — city, type, budget, or area.')
+      setValidationMessage(
+        'Tell Makaan what you need in a short sentence — city and home type help a lot.',
+      )
       return
     }
 
     setValidationMessage('')
     setIsUnderstanding(true)
 
-    if (understandTimer.current) clearTimeout(understandTimer.current)
-    understandTimer.current = setTimeout(() => {
-      const filters = parseSearchIntent(query)
+    try {
+      const data = await webApi('/properties/ask', {
+        method: 'POST',
+        body: JSON.stringify({ query }),
+      })
+
+      if (data?.needsClarification) {
+        setValidationMessage(
+          data.message ||
+            'Please include a city and property type so we can find the right homes.',
+        )
+        return
+      }
+
+      const understood = data?.understood || {}
+      onSearch?.({
+        source: 'ask',
+        query,
+        purpose: understood.purpose === 'rent' ? 'rent' : 'buy',
+        city: understood.city || '',
+        area: understood.area || '',
+        propertyType: understood.propertyType || '',
+        budget: Number(understood.budget) || 0,
+        maxPrice: Number(understood.budget) || 0,
+        beds: understood.beds ?? null,
+        baths: understood.baths ?? null,
+        keyword: understood.area || '',
+        kind: data?.kind || '',
+        count: data?.count ?? 0,
+        items: Array.isArray(data?.items) ? data.items : [],
+        message: data?.message || '',
+        askedAt: Date.now(),
+      })
+    } catch (error) {
+      setValidationMessage(
+        error?.message ||
+          'Something went wrong while reading your request. Please try again.',
+      )
+    } finally {
       setIsUnderstanding(false)
-      onSearch?.(filters)
-    }, 420)
+    }
   }
 
   function handleAskSubmit(event) {
     event.preventDefault()
-    runAskSearch(askQuery)
+    void runAskSearch(askQuery)
   }
 
   return (
@@ -332,6 +364,8 @@ export default function HeroSearch({ onSearch, showTrustStrip = true }) {
                   value={area}
                   options={areaOptions}
                   emptyLabel="All Areas"
+                  allowCustom
+                  placeholder="Type or select area…"
                   onChange={(next) => {
                     setArea(next)
                     setValidationMessage('')
@@ -445,18 +479,26 @@ export default function HeroSearch({ onSearch, showTrustStrip = true }) {
               ) : null}
             </form>
           ) : (
-            <form onSubmit={handleAskSubmit}>
-              <p className="mb-3 text-center text-xs font-medium text-brand-soft/85 sm:text-left">
-                Describe your search in plain words — we&apos;ll turn it into filters automatically.
-              </p>
+            <form onSubmit={handleAskSubmit} className="space-y-3">
+              <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+                <p className="text-center text-xs font-medium text-brand-soft/90 sm:text-left sm:text-sm">
+                  Type like you text a friend — Roman Urdu or English both work.
+                </p>
+                <p className="text-center text-[11px] font-semibold tracking-wide text-white/70 uppercase sm:text-right">
+                  City + home type = best results
+                </p>
+              </div>
 
               <div className="grid items-stretch gap-3 lg:grid-cols-12">
-                <label className="relative flex items-start gap-2 rounded-xl bg-white px-3 py-3 shadow-sm transition focus-within:ring-2 focus-within:ring-brand-light/50 lg:col-span-10">
-                  <Wand2 className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                <label className="relative flex min-h-[4.5rem] items-start gap-3 rounded-2xl bg-white px-4 py-3.5 shadow-md transition focus-within:ring-2 focus-within:ring-brand-light/60 lg:col-span-10">
+                  <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand">
+                    <Wand2 className="h-4 w-4" aria-hidden="true" />
+                  </span>
                   <span className="sr-only">Ask Makan</span>
                   <textarea
                     rows={2}
                     value={askQuery}
+                    disabled={isUnderstanding}
                     onChange={(event) => {
                       setAskQuery(event.target.value)
                       setValidationMessage('')
@@ -464,23 +506,23 @@ export default function HeroSearch({ onSearch, showTrustStrip = true }) {
                     onKeyDown={(event) => {
                       if (event.key === 'Enter' && !event.shiftKey) {
                         event.preventDefault()
-                        runAskSearch(askQuery)
+                        void runAskSearch(askQuery)
                       }
                     }}
-                    placeholder='e.g. "Lahore mein 3 bed house under 2 crore"'
-                    className="w-full resize-none bg-transparent text-sm font-semibold text-slate-800 outline-none placeholder:font-medium placeholder:text-slate-400"
+                    placeholder='Try: "ghar acha ho hyderabad mai ho" or "Lahore mein 3 bed house under 2 crore"'
+                    className="w-full resize-none bg-transparent text-sm font-semibold leading-relaxed text-slate-800 outline-none placeholder:font-medium placeholder:text-slate-400 disabled:opacity-70"
                   />
                 </label>
 
                 <button
                   type="submit"
                   disabled={isUnderstanding}
-                  className="group flex items-center justify-center gap-2 rounded-xl bg-brand px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-brand/30 transition hover:-translate-y-0.5 hover:bg-brand-dark hover:shadow-xl disabled:cursor-wait disabled:opacity-80 lg:col-span-2"
+                  className="group flex items-center justify-center gap-2 rounded-2xl bg-brand px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-brand/30 transition hover:-translate-y-0.5 hover:bg-brand-dark hover:shadow-xl disabled:cursor-wait disabled:opacity-90 lg:col-span-2"
                 >
                   {isUnderstanding ? (
                     <>
                       <Sparkles className="h-4 w-4 animate-pulse" />
-                      Reading…
+                      Finding…
                     </>
                   ) : (
                     <>
@@ -491,17 +533,18 @@ export default function HeroSearch({ onSearch, showTrustStrip = true }) {
                 </button>
               </div>
 
-              <div className="mt-3 flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2">
                 {ASK_MAKAN_EXAMPLES.map((example) => (
                   <button
                     key={example}
                     type="button"
+                    disabled={isUnderstanding}
                     onClick={() => {
                       setAskQuery(example)
                       setValidationMessage('')
-                      runAskSearch(example)
+                      void runAskSearch(example)
                     }}
-                    className="rounded-full bg-white/15 px-3 py-1.5 text-[11px] font-semibold text-white ring-1 ring-white/20 transition hover:bg-white/25"
+                    className="rounded-full bg-white/15 px-3 py-1.5 text-[11px] font-semibold text-white ring-1 ring-white/25 transition hover:bg-white/25 disabled:opacity-60"
                   >
                     {example}
                   </button>
@@ -511,9 +554,15 @@ export default function HeroSearch({ onSearch, showTrustStrip = true }) {
           )}
 
           {validationMessage && (
-            <p role="alert" className="mt-3 text-center text-sm font-semibold text-white">
-              {validationMessage}
-            </p>
+            <div
+              role="alert"
+              className="mt-3 rounded-2xl border border-amber-200/90 bg-amber-50 px-4 py-3.5 text-center shadow-sm"
+            >
+              <p className="text-sm font-semibold text-amber-950">{validationMessage}</p>
+              <p className="mt-1 text-xs font-medium text-amber-800/80">
+                Tip: add a city and what you want (house, flat, plot…).
+              </p>
+            </div>
           )}
         </div>
 

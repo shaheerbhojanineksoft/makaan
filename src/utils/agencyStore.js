@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { AGENCY_SERVICES, featuredAgents } from '../data/agents'
+import { CITIES } from '../data/filters'
 import { freshProperties } from '../data/properties'
 import { featuredPlots } from '../data/plots'
 import { bookingProjects } from '../data/projects'
@@ -309,7 +310,10 @@ export function getMergedProperties() {
       const sizeLabel = formatSizeLabel(item.size) || item.area || ''
       byId.set(item.id, {
         ...item,
-        purpose: item.purpose === 'buy' ? 'sale' : item.purpose,
+        purpose:
+          item.purpose === 'buy' || item.purpose === 'sell'
+            ? 'sale'
+            : item.purpose,
         propertyType: propertyTypeLabel(item.propertyType) || item.propertyType,
         area: sizeLabel,
         beds: item.bedrooms ?? item.beds ?? 0,
@@ -394,9 +398,12 @@ export function useAgencyStore() {
 }
 
 export const LISTING_KINDS = [
-  { value: 'property', label: 'Property' },
+  { value: 'property', label: 'Constructed Property' },
   { value: 'plot', label: 'Plot' },
 ]
+
+/** Same allowed cities everywhere agency forms select a city. */
+export const AGENCY_LISTING_CITIES = CITIES
 
 export const PROPERTY_TYPE_OPTIONS = [
   { value: 'bungalow', label: 'Bungalow' },
@@ -420,7 +427,7 @@ export const SIZE_AREA_OPTIONS = [
 ]
 
 export const PURPOSE_OPTIONS = [
-  { value: 'buy', label: 'Buy' },
+  { value: 'sell', label: 'Sell' },
   { value: 'rent', label: 'Rent' },
 ]
 
@@ -452,6 +459,15 @@ export const MIN_LISTING_IMAGES = 1
 export const MAX_HIGHLIGHT_TAGS = 8
 export const MIN_HIGHLIGHT_CHARS = 25
 export const MAX_ABOUT_WORDS = 1000
+export const MIN_ABOUT_ALPHABETS = 50
+export const MAX_ABOUT_ALPHABETS = 500
+
+export const HIGHLIGHT_SUGGESTIONS = [
+  'Prime location with easy access to main roads',
+  'Ideal investment opportunity in a growing area',
+  'Well connected to schools markets and transport',
+  'Ready for immediate transfer with clear documents',
+]
 
 export function formatSizeLabel(size) {
   if (!size) return ''

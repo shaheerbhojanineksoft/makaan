@@ -1,38 +1,87 @@
-import { useState } from 'react'
-import { Link, useOutletContext } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Ban, CheckCircle2, Clapperboard, PlusCircle, Trash2 } from 'lucide-react'
 
-import {
-  deleteAgencyReel,
-  getAgencyReels,
-  setAgencyReelDisabled,
-  useAgencyReelsStore,
-} from '../../utils/agencyReelsStore'
+import { webApi } from '../../utils/api'
+
+function normalizeReel(item) {
+  if (!item) return null
+  const id = item._id || item.id
+  if (!id) return null
+  const status = item.status !== false && item.disabled !== true
+  return {
+    ...item,
+    id,
+    status,
+    disabled: !status,
+  }
+}
 
 export default function AgencyReels() {
-  useAgencyReelsStore()
-  const { agencyId } = useOutletContext()
-  const [, refresh] = useState(0)
-  const reels = getAgencyReels(agencyId)
+  const [reels, setReels] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [busyId, setBusyId] = useState('')
 
-  function bump() {
-    refresh((n) => n + 1)
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await webApi('/reels', { auth: true })
+        if (!cancelled) {
+          setReels((Array.isArray(data) ? data : []).map(normalizeReel).filter(Boolean))
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setReels([])
+          setError(err?.message || 'Could not load reels.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function onToggleDisabled(reel) {
+    if (!reel?.id || busyId) return
+    const nextStatus = Boolean(reel.disabled)
+    setBusyId(reel.id)
+    setError('')
+    try {
+      const updated = await webApi(`/reels/${reel.id}/status`, {
+        method: 'PATCH',
+        auth: true,
+        body: JSON.stringify({ status: nextStatus }),
+      })
+      const next = normalizeReel(updated)
+      setReels((list) => list.map((row) => (row.id === reel.id ? next : row)))
+    } catch (err) {
+      setError(err?.message || 'Could not update reel status.')
+    } finally {
+      setBusyId('')
+    }
   }
 
-  function onToggleDisabled(reel) {
-    const nextDisabled = !reel.disabled
-    const message = nextDisabled
-      ? 'Disable this reel from public Reels feed?'
-      : 'Enable this reel again on public Reels?'
-    if (!window.confirm(message)) return
-    setAgencyReelDisabled(agencyId, reel.id, nextDisabled)
-    bump()
-  }
-
-  function onDelete(reel) {
-    if (!window.confirm(`Delete reel “${reel.title}”? This cannot be undone.`)) return
-    deleteAgencyReel(agencyId, reel.id)
-    bump()
+  async function onDelete(reel) {
+    if (!reel?.id || busyId) return
+    setBusyId(reel.id)
+    setError('')
+    try {
+      await webApi(`/reels/${reel.id}`, {
+        method: 'DELETE',
+        auth: true,
+      })
+      setReels((list) => list.filter((row) => row.id !== reel.id))
+    } catch (err) {
+      setError(err?.message || 'Could not delete reel.')
+    } finally {
+      setBusyId('')
+    }
   }
 
   return (
@@ -56,14 +105,21 @@ export default function AgencyReels() {
         </Link>
       </div>
 
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
+
       <div className="space-y-3 md:hidden">
-        {reels.length === 0 ? (
+        {loading ? (
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">
+            Loading reels…
+          </div>
+        ) : reels.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">
             No reels yet. Create your first property reel.
           </div>
         ) : (
           reels.map((reel) => {
             const isDisabled = Boolean(reel.disabled)
+            const busy = busyId === reel.id
             return (
               <article
                 key={reel.id}
@@ -73,9 +129,9 @@ export default function AgencyReels() {
               >
                 <div className="flex gap-3 p-3">
                   <div className="relative h-20 w-14 shrink-0 overflow-hidden rounded-xl bg-brand-soft">
-                    {reel.poster || reel.video ? (
+                    {reel.thumbnail || reel.poster ? (
                       <img
-                        src={reel.poster || reel.video}
+                        src={reel.thumbnail || reel.poster}
                         alt=""
                         className={`h-full w-full object-cover ${isDisabled ? 'grayscale' : ''}`}
                       />
@@ -108,8 +164,9 @@ export default function AgencyReels() {
                 <div className="grid grid-cols-2 gap-2 border-t border-slate-100 p-3">
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => onToggleDisabled(reel)}
-                    className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-bold ${
+                    className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-bold disabled:opacity-60 ${
                       isDisabled
                         ? 'border-brand/20 text-brand hover:bg-brand-soft'
                         : 'border-amber-200 text-amber-700 hover:bg-amber-50'
@@ -118,22 +175,23 @@ export default function AgencyReels() {
                     {isDisabled ? (
                       <>
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        Enable
+                        {busy ? '…' : 'Enable'}
                       </>
                     ) : (
                       <>
                         <Ban className="h-3.5 w-3.5" />
-                        Disable
+                        {busy ? '…' : 'Disable'}
                       </>
                     )}
                   </button>
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => onDelete(reel)}
-                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Delete
+                    {busy ? '…' : 'Delete'}
                   </button>
                 </div>
               </article>
@@ -157,86 +215,97 @@ export default function AgencyReels() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {reels.map((reel) => {
-                const isDisabled = Boolean(reel.disabled)
-                return (
-                  <tr
-                    key={reel.id}
-                    className={`hover:bg-slate-50/80 ${isDisabled ? 'bg-slate-50/60 opacity-80' : ''}`}
-                  >
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-3">
-                        <div className="relative h-14 w-10 overflow-hidden rounded-lg bg-brand-soft">
-                          {reel.poster || reel.video ? (
-                            <img
-                              src={reel.poster || reel.video}
-                              alt=""
-                              className={`h-full w-full object-cover ${isDisabled ? 'grayscale' : ''}`}
-                            />
-                          ) : (
-                            <span className="grid h-full place-items-center text-brand">
-                              <Clapperboard className="h-4 w-4" />
-                            </span>
-                          )}
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                    Loading reels…
+                  </td>
+                </tr>
+              ) : (
+                reels.map((reel) => {
+                  const isDisabled = Boolean(reel.disabled)
+                  const busy = busyId === reel.id
+                  return (
+                    <tr
+                      key={reel.id}
+                      className={`hover:bg-slate-50/80 ${isDisabled ? 'bg-slate-50/60 opacity-80' : ''}`}
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <div className="relative h-14 w-10 overflow-hidden rounded-lg bg-brand-soft">
+                            {reel.thumbnail || reel.poster ? (
+                              <img
+                                src={reel.thumbnail || reel.poster}
+                                alt=""
+                                className={`h-full w-full object-cover ${isDisabled ? 'grayscale' : ''}`}
+                              />
+                            ) : (
+                              <span className="grid h-full place-items-center text-brand">
+                                <Clapperboard className="h-4 w-4" />
+                              </span>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-slate-900">{reel.title}</p>
+                            <p className="truncate text-xs text-slate-500">{reel.purpose}</p>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <p className="truncate font-bold text-slate-900">{reel.title}</p>
-                          <p className="truncate text-xs text-slate-500">{reel.purpose}</p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">{reel.city}</td>
-                    <td className="px-4 py-3 text-slate-600">{reel.area}</td>
-                    <td className="px-4 py-3 text-slate-600">{reel.projectType}</td>
-                    <td className="px-4 py-3 font-semibold text-slate-700">
-                      {reel.durationSec ? `${Math.round(reel.durationSec)}s` : '—'}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-extrabold ${
-                          isDisabled ? 'bg-slate-200 text-slate-600' : 'bg-brand-soft text-brand'
-                        }`}
-                      >
-                        {isDisabled ? 'Disabled' : 'Active'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onToggleDisabled(reel)}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
-                            isDisabled
-                              ? 'border-brand/20 text-brand hover:bg-brand-soft'
-                              : 'border-amber-200 text-amber-700 hover:bg-amber-50'
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">{reel.city}</td>
+                      <td className="px-4 py-3 text-slate-600">{reel.area}</td>
+                      <td className="px-4 py-3 text-slate-600">{reel.projectType}</td>
+                      <td className="px-4 py-3 font-semibold text-slate-700">
+                        {reel.durationSec ? `${Math.round(reel.durationSec)}s` : '—'}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-extrabold ${
+                            isDisabled ? 'bg-slate-200 text-slate-600' : 'bg-brand-soft text-brand'
                           }`}
                         >
-                          {isDisabled ? (
-                            <>
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              Enable
-                            </>
-                          ) : (
-                            <>
-                              <Ban className="h-3.5 w-3.5" />
-                              Disable
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDelete(reel)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Delete
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-              {reels.length === 0 && (
+                          {isDisabled ? 'Disabled' : 'Active'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onToggleDisabled(reel)}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold disabled:opacity-60 ${
+                              isDisabled
+                                ? 'border-brand/20 text-brand hover:bg-brand-soft'
+                                : 'border-amber-200 text-amber-700 hover:bg-amber-50'
+                            }`}
+                          >
+                            {isDisabled ? (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                {busy ? '…' : 'Enable'}
+                              </>
+                            ) : (
+                              <>
+                                <Ban className="h-3.5 w-3.5" />
+                                {busy ? '…' : 'Disable'}
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onDelete(reel)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {busy ? '…' : 'Delete'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
+              {!loading && reels.length === 0 && (
                 <tr>
                   <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
                     No reels yet. Create your first property reel.

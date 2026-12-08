@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   AlignLeft,
@@ -8,7 +8,7 @@ import {
   Building2,
   CalendarCheck,
   Check,
-  CheckCircle2,
+  ChevronDown,
   Clock3,
   FileText,
   ListChecks,
@@ -24,17 +24,87 @@ import {
 
 import Badge from '../components/ui/Badge'
 import FavoriteButton from '../components/FavoriteButton'
+import ListingQuerySubmitted, {
+  hasListingQuerySubmitted,
+  markListingQuerySubmitted,
+} from '../components/ListingQuerySubmitted'
 import SectionHeading from '../components/ui/SectionHeading'
 import { formatMonthYear, formatPKR } from '../utils/format'
 import { FAVORITE_KINDS } from '../utils/favorites'
-import { createClientQuery } from '../utils/clientQueriesStore'
-import { getOtherProperties, getPropertyById } from '../data/properties'
-import { getAgentById } from '../data/agents'
+import { webApi } from '../utils/api'
+import { useSession } from '../utils/session'
+
+const AVATAR_FALLBACK =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect fill="#e8f0ec" width="128" height="128"/><circle cx="64" cy="48" r="24" fill="#1f6b4a"/><path fill="#1f6b4a" d="M20 112c8-28 28-40 44-40s36 12 44 40"/></svg>`,
+  )
+
+function dash(value, fallback = '—') {
+  const text = (value ?? '').toString().trim()
+  return text || fallback
+}
+
+function normalizeProperty(row) {
+  if (!row || typeof row !== 'object') return null
+  if (row.kind && row.kind !== 'constructed_property') return null
+
+  const id = String(row.id || row._id || '').trim()
+  if (!id) return null
+
+  const purposeRaw = String(row.purpose || 'sell').toLowerCase()
+  const purpose = purposeRaw === 'rent' ? 'rent' : 'sell'
+  const agent = row.agent && typeof row.agent === 'object' ? row.agent : {}
+
+  return {
+    id,
+    title: dash(row.title, 'Property'),
+    location: dash(row.location, 'Location not set'),
+    city: String(row.city || '').trim(),
+    purpose,
+    propertyType: dash(row.propertyType, 'Property'),
+    price: Number(row.price) || 0,
+    beds: Number(row.beds ?? row.bedrooms) || 0,
+    baths: Number(row.baths ?? row.bathrooms) || 0,
+    area: dash(row.area || (typeof row.size === 'string' ? row.size : ''), '—'),
+    image: String(row.image || row.images?.[0] || '').trim(),
+    images: Array.isArray(row.images) ? row.images.filter(Boolean) : [],
+    listedAt: row.listedAt || row.createdOn || null,
+    description: dash(row.description || row.about, 'Details coming soon.'),
+    highlights: Array.isArray(row.highlights) ? row.highlights : [],
+    agentId: String(row.agentId || row.agencyId || agent.id || '').trim(),
+    agent: {
+      id: String(agent.id || row.agentId || row.agencyId || '').trim(),
+      name: dash(agent.name, 'Agent'),
+      agency: dash(agent.agency, 'Agency'),
+      avatar: String(agent.avatar || '').trim() || AVATAR_FALLBACK,
+      phone: String(agent.phone || '').trim(),
+      email: String(agent.email || '').trim(),
+      whatsapp: String(agent.whatsapp || agent.phone || '').trim(),
+      responseTime: dash(agent.responseTime, 'Usually within a day'),
+    },
+  }
+}
 
 const PANEL_CLASS =
   'rounded-3xl border border-slate-200/80 bg-white p-6 shadow-card sm:p-7'
 const FIELD_CLASS =
   'w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-brand focus:ring-2 focus:ring-brand/20 focus:outline-none'
+
+const CONTACT_TIMES = [
+  'Any time',
+  'Morning (9 AM - 12 PM)',
+  'Afternoon (12 PM - 4 PM)',
+  'Evening (4 PM - 8 PM)',
+]
+
+function accountDefaults(account = {}) {
+  return {
+    name: String(account.fullname || account.name || '').trim(),
+    email: String(account.email || '').trim(),
+    phone: String(account.phoneNumber || account.phone || '').trim(),
+  }
+}
 
 function DetailSection({ icon: Icon, title, children }) {
   return (
@@ -93,38 +163,146 @@ function PropertyInformation({ property }) {
       </DetailSection>
 
       <DetailSection icon={ListChecks} title="Property Highlights">
-        <ul className="grid gap-3 sm:grid-cols-2">
-          {property.highlights.map((highlight) => (
-            <li
-              key={highlight}
-              className="flex items-start gap-2.5 text-sm font-medium text-slate-700"
-            >
-              <Check className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
-              {highlight}
-            </li>
-          ))}
-        </ul>
+        {property.highlights?.length ? (
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {property.highlights.map((highlight) => (
+              <li
+                key={highlight}
+                className="flex items-start gap-2.5 text-sm font-medium text-slate-700"
+              >
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                {highlight}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-slate-500">No highlights listed yet.</p>
+        )}
       </DetailSection>
     </div>
   )
 }
 
 function EnquiryForm({ property }) {
-  const [sent, setSent] = useState(false)
+  const session = useSession()
+  const defaults = useMemo(
+    () => accountDefaults(session.account),
+    [session.account],
+  )
+  const [name, setName] = useState(defaults.name)
+  const [email, setEmail] = useState(defaults.email)
+  const [phone, setPhone] = useState(defaults.phone)
+  const [preferredTime, setPreferredTime] = useState(CONTACT_TIMES[0])
+  const [message, setMessage] = useState('')
+  const [submitted, setSubmitted] = useState(() => hasListingQuerySubmitted(property.id))
+  const [statusReady, setStatusReady] = useState(() => !session.accessToken)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const hasToken = Boolean(session.accessToken)
+  const agencyName = property.agent?.agency || 'the agency'
 
-  function handleSubmit(event) {
+  useEffect(() => {
+    setName(defaults.name)
+    setEmail(defaults.email)
+    setPhone(defaults.phone)
+  }, [defaults.name, defaults.email, defaults.phone])
+
+  useEffect(() => {
+    let cancelled = false
+
+    ;(async () => {
+      if (hasListingQuerySubmitted(property.id)) {
+        setSubmitted(true)
+        setStatusReady(true)
+        return
+      }
+
+      if (!hasToken) {
+        setStatusReady(true)
+        return
+      }
+
+      setStatusReady(false)
+      try {
+        const status = await webApi(
+          `/client-queries/status/${encodeURIComponent(property.id)}`,
+          { auth: true },
+        )
+        if (cancelled) return
+        if (status?.alreadySubmitted) {
+          markListingQuerySubmitted(property.id)
+          setSubmitted(true)
+        }
+      } catch {
+        // keep form available if status check fails
+      } finally {
+        if (!cancelled) setStatusReady(true)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [property.id, hasToken])
+
+  async function handleSubmit(event) {
     event.preventDefault()
-    const data = Object.fromEntries(new FormData(event.currentTarget))
-    createClientQuery({
-      agencyId: property.agentId || property.agent?.id,
-      listingId: property.id,
-      name: data.name,
-      phone: data.phone,
-      email: data.email,
-      message: data.message,
-    })
-    event.currentTarget.reset()
-    setSent(true)
+    setError('')
+
+    const agencyId = String(property.agentId || property.agent?.id || '').trim()
+    if (!agencyId || !property.id) {
+      setError('Missing agency or property details for this listing.')
+      return
+    }
+
+    setLoading(true)
+    try {
+      await webApi('/client-queries', {
+        method: 'POST',
+        auth: hasToken,
+        body: JSON.stringify({
+          fullName: name.trim(),
+          phoneNumber: phone.trim(),
+          emailAddress: email.trim(),
+          message: message.trim(),
+          bestTimeToCall: preferredTime,
+          termsAndCondition: true,
+          agencyInfo: {
+            id: agencyId,
+            name: property.agent?.agency || 'Agency',
+            ownerName: property.agent?.name || '',
+          },
+          propertyInfo: {
+            id: property.id,
+            title: property.title,
+            purpose: property.purpose === 'rent' ? 'rent' : 'sell',
+          },
+        }),
+      })
+      markListingQuerySubmitted(property.id)
+      setSubmitted(true)
+    } catch (err) {
+      if (err?.status === 409 || err?.data?.alreadySubmitted) {
+        markListingQuerySubmitted(property.id)
+        setSubmitted(true)
+        return
+      }
+      setError(err?.message || 'Could not submit your query. Please try again.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  if (!statusReady) {
+    return (
+      <div className={PANEL_CLASS}>
+        <p className="text-sm font-semibold text-slate-500">Checking your enquiry status…</p>
+      </div>
+    )
+  }
+
+  if (submitted) {
+    return <ListingQuerySubmitted agencyName={agencyName} listingLabel="property" />
   }
 
   return (
@@ -135,20 +313,22 @@ function EnquiryForm({ property }) {
       <h2 className="font-display text-xl font-extrabold text-slate-900">Submit Your Query</h2>
       <span className="mt-3 block h-1.5 w-16 rounded-full bg-brand" aria-hidden="true" />
       <p className="mt-4 text-sm leading-relaxed text-slate-600">
-        Leave your details and {property.agent.agency} will get back to you about this property.
+        Leave your details and {agencyName} will get back to you about this property.
       </p>
 
       <div className="mt-5 flex items-center gap-3 rounded-2xl bg-brand-soft p-3.5 ring-1 ring-brand/10">
         <img
-          src={property.agent.avatar}
-          alt={property.agent.name}
+          src={property.agent?.avatar || AVATAR_FALLBACK}
+          alt={property.agent?.name || 'Agent'}
           loading="lazy"
           className="h-11 w-11 shrink-0 rounded-full bg-white object-cover ring-2 ring-white"
         />
         <div className="min-w-0">
-          <p className="truncate text-sm font-bold text-slate-900">{property.agent.agency}</p>
+          <p className="truncate text-sm font-bold text-slate-900">
+            {property.agent?.agency || 'Agency'}
+          </p>
           <p className="truncate text-[11px] font-medium text-slate-500">
-            {property.agent.name}
+            {property.agent?.name || 'Agent'}
           </p>
         </div>
       </div>
@@ -163,6 +343,8 @@ function EnquiryForm({ property }) {
             type="text"
             required
             autoComplete="name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Ahmed Raza"
             className={FIELD_CLASS}
           />
@@ -179,6 +361,8 @@ function EnquiryForm({ property }) {
             autoComplete="tel"
             pattern="[0-9+()\s-]{7,20}"
             title="Enter a valid phone number"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
             placeholder="+92 300 0000000"
             className={FIELD_CLASS}
           />
@@ -191,9 +375,34 @@ function EnquiryForm({ property }) {
             name="email"
             type="email"
             autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
             className={FIELD_CLASS}
           />
+        </label>
+        <label className="block">
+          <span className="mb-1.5 block text-[11px] font-bold tracking-wide text-slate-600 uppercase">
+            Best Time to Call
+          </span>
+          <span className="relative block">
+            <select
+              name="preferredTime"
+              value={preferredTime}
+              onChange={(e) => setPreferredTime(e.target.value)}
+              className={`${FIELD_CLASS} appearance-none pr-10`}
+            >
+              {CONTACT_TIMES.map((slot) => (
+                <option key={slot} value={slot}>
+                  {slot}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              className="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+          </span>
         </label>
         <label className="block">
           <span className="mb-1.5 block text-[11px] font-bold tracking-wide text-slate-600 uppercase">
@@ -202,6 +411,8 @@ function EnquiryForm({ property }) {
           <textarea
             name="message"
             rows={4}
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
             placeholder="Ask about the property or request a visit."
             className={`${FIELD_CLASS} resize-y`}
           />
@@ -213,30 +424,30 @@ function EnquiryForm({ property }) {
             required
             className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-brand"
           />
-          I agree to be contacted by {property.agent.agency} about this property.
+          I agree to be contacted by {agencyName} about this property.
         </label>
       </div>
 
       <button
         type="submit"
-        className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-brand/25 transition hover:-translate-y-0.5 hover:bg-brand-dark"
+        disabled={loading}
+        className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-brand/25 transition hover:-translate-y-0.5 hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-70"
       >
         <Send className="h-4 w-4" aria-hidden="true" />
-        Submit Query
+        {loading ? 'Submitting…' : 'Submit Query'}
       </button>
       <p className="mt-4 flex items-center justify-center gap-2 text-center text-[11px] font-semibold text-slate-500">
         <UserRound className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
         Your details stay private.
       </p>
-      {sent && (
+      {error ? (
         <p
-          role="status"
-          className="mt-5 flex items-start gap-2.5 rounded-xl bg-brand-soft px-4 py-3 text-xs font-semibold text-brand ring-1 ring-brand/15"
+          role="alert"
+          className="mt-5 rounded-xl bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 ring-1 ring-rose-200"
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-          Thanks — your query has been submitted.
+          {error}
         </p>
-      )}
+      ) : null}
     </form>
   )
 }
@@ -244,38 +455,50 @@ function EnquiryForm({ property }) {
 function AgencyPanel({ agent, property }) {
   if (!agent) return null
 
-  const whatsappLink = `https://wa.me/${agent.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
-    `I would like more details about ${property.title}.`,
-  )}`
+  const phone = String(agent.phone || agent.whatsapp || '').trim()
+  const whatsappNumber = phone.replace(/\D/g, '')
+  const whatsappLink = whatsappNumber
+    ? `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(
+        `I would like more details about ${property.title}.`,
+      )}`
+    : null
 
   return (
     <section className={PANEL_CLASS}>
       <h2 className="font-display text-base font-bold text-slate-900">Or Contact the Agency</h2>
       <ul className="mt-4 space-y-4">
-        <DetailRow icon={Building2} label="Agency" value={agent.agency} />
-        <DetailRow icon={UserRound} label="Listing Agent" value={agent.name} />
-        <DetailRow icon={Clock3} label="Typical Response" value={agent.responseTime} />
-        <DetailRow icon={Phone} label="Phone" value={agent.phone} />
-        <DetailRow icon={Mail} label="Email" value={agent.email} />
+        <DetailRow icon={Building2} label="Agency" value={dash(agent.agency)} />
+        <DetailRow icon={UserRound} label="Listing Agent" value={dash(agent.name)} />
+        <DetailRow
+          icon={Clock3}
+          label="Typical Response"
+          value={dash(agent.responseTime, 'Usually within a day')}
+        />
+        <DetailRow icon={Phone} label="Phone" value={dash(phone)} />
+        <DetailRow icon={Mail} label="Email" value={dash(agent.email)} />
       </ul>
 
       <div className="mt-6 grid gap-3 sm:grid-cols-2">
-        <a
-          href={`tel:${agent.phone}`}
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-brand/20 bg-white px-4 py-3 text-sm font-bold text-brand transition hover:bg-brand-soft"
-        >
-          <Phone className="h-4 w-4" aria-hidden="true" />
-          Call Now
-        </a>
-        <a
-          href={whatsappLink}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 py-3 text-sm font-bold text-white shadow-lg shadow-[#25D366]/25 transition hover:bg-[#1EBE57]"
-        >
-          <MessageCircle className="h-4 w-4" aria-hidden="true" />
-          WhatsApp
-        </a>
+        {phone ? (
+          <a
+            href={`tel:${phone}`}
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-brand/20 bg-white px-4 py-3 text-sm font-bold text-brand transition hover:bg-brand-soft"
+          >
+            <Phone className="h-4 w-4" aria-hidden="true" />
+            Call Now
+          </a>
+        ) : null}
+        {whatsappLink ? (
+          <a
+            href={whatsappLink}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 py-3 text-sm font-bold text-white shadow-lg shadow-[#25D366]/25 transition hover:bg-[#1EBE57]"
+          >
+            <MessageCircle className="h-4 w-4" aria-hidden="true" />
+            WhatsApp
+          </a>
+        ) : null}
       </div>
     </section>
   )
@@ -311,12 +534,87 @@ function PropertyNotFound({ id }) {
 
 export default function PropertyDetail() {
   const { id } = useParams()
-  const property = getPropertyById(id)
+  const [property, setProperty] = useState(null)
+  const [moreProperties, setMoreProperties] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  if (!property) return <PropertyNotFound id={id} />
+  useEffect(() => {
+    let cancelled = false
 
-  const moreProperties = getOtherProperties(property.id, 3)
-  const agent = getAgentById(property.agentId)
+    ;(async () => {
+      if (!id) {
+        setProperty(null)
+        setError('Missing property id')
+        setLoading(false)
+        return
+      }
+
+      setLoading(true)
+      setError('')
+      setProperty(null)
+
+      try {
+        const row = await webApi(`/properties/public/${encodeURIComponent(id)}`)
+        if (cancelled) return
+
+        const normalized = normalizeProperty(row)
+        if (!normalized) {
+          setError('Property not found')
+          return
+        }
+        setProperty(normalized)
+
+        try {
+          const fresh = await webApi('/properties/fresh?limit=8')
+          if (cancelled) return
+          const items = Array.isArray(fresh?.items)
+            ? fresh.items
+            : Array.isArray(fresh)
+              ? fresh
+              : []
+          setMoreProperties(
+            items
+              .filter((item) => String(item.id || item._id) !== normalized.id)
+              .slice(0, 3)
+              .map((item) => ({
+                id: String(item.id || item._id),
+                title: item.title,
+                location: item.location,
+                propertyType: item.propertyType,
+                price: item.price,
+                purpose: item.purpose,
+                image: item.image || item.images?.[0] || '',
+              })),
+          )
+        } catch {
+          if (!cancelled) setMoreProperties([])
+        }
+      } catch (err) {
+        if (cancelled) return
+        setProperty(null)
+        setError(err?.message || 'Could not load property.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [id])
+
+  if (loading) {
+    return (
+      <section className="flex min-h-[50vh] items-center justify-center bg-brand-soft px-4 py-20">
+        <p className="text-sm font-semibold text-slate-500">Loading property details…</p>
+      </section>
+    )
+  }
+
+  if (!property) return <PropertyNotFound id={id || error} />
+
+  const agent = property.agent
   const isRent = property.purpose === 'rent'
 
   return (
@@ -340,11 +638,15 @@ export default function PropertyDetail() {
           <div className="mt-8 grid gap-10 lg:grid-cols-12 lg:gap-8 xl:gap-12">
             <div className="lg:col-span-7 xl:col-span-8">
               <div className="relative overflow-hidden rounded-3xl bg-brand-soft shadow-glass ring-1 ring-slate-900/10">
-                <img
-                  src={property.image}
-                  alt={property.title}
-                  className="aspect-16/10 w-full object-cover"
-                />
+                {property.image ? (
+                  <img
+                    src={property.image}
+                    alt={property.title}
+                    className="aspect-16/10 w-full object-cover"
+                  />
+                ) : (
+                  <div className="aspect-16/10 w-full bg-gradient-to-br from-brand/30 via-brand-soft to-white" />
+                )}
                 <div
                   className="absolute inset-0 bg-gradient-to-t from-brand/50 via-transparent to-transparent"
                   aria-hidden="true"

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   AlignLeft,
@@ -8,7 +8,6 @@ import {
   Building2,
   CalendarCheck,
   Check,
-  CheckCircle2,
   ChevronDown,
   Clock3,
   FileText,
@@ -29,13 +28,92 @@ import {
 
 import Badge from '../components/ui/Badge'
 import FavoriteButton from '../components/FavoriteButton'
+import ListingQuerySubmitted, {
+  hasListingQuerySubmitted,
+  markListingQuerySubmitted,
+} from '../components/ListingQuerySubmitted'
 import PlotCard from '../components/PlotCard'
 import SectionHeading from '../components/ui/SectionHeading'
-import { getOtherPlots, getPlotById } from '../data/plots'
-import { getAgentById } from '../data/agents'
 import { FAVORITE_KINDS } from '../utils/favorites'
-import { createClientQuery } from '../utils/clientQueriesStore'
 import { formatMonthYear, formatPKR } from '../utils/format'
+import { webApi } from '../utils/api'
+import { useSession } from '../utils/session'
+
+const AVATAR_FALLBACK =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect fill="#e8f0ec" width="128" height="128"/><circle cx="64" cy="48" r="24" fill="#1f6b4a"/><path fill="#1f6b4a" d="M20 112c8-28 28-40 44-40s36 12 44 40"/></svg>`,
+  )
+
+function dash(value, fallback = '—') {
+  const text = (value ?? '').toString().trim()
+  return text || fallback
+}
+
+function normalizePlot(row) {
+  if (!row || typeof row !== 'object') return null
+  if (row.kind && row.kind !== 'plot') return null
+
+  const id = String(row.id || row._id || '').trim()
+  if (!id) return null
+
+  const images = Array.isArray(row.gallery)
+    ? row.gallery.filter(Boolean)
+    : Array.isArray(row.images)
+      ? row.images.filter(Boolean)
+      : []
+  const image = String(row.image || images[0] || '').trim()
+  const agent = row.agent && typeof row.agent === 'object' ? row.agent : {}
+
+  const purposeRaw = String(row.purpose || 'sell').toLowerCase()
+
+  return {
+    id,
+    title: dash(row.title, 'Plot'),
+    location: dash(row.location, 'Location not set'),
+    city: String(row.city || '').trim(),
+    purpose: purposeRaw === 'rent' ? 'rent' : 'sell',
+    size: dash(
+      typeof row.size === 'string' ? row.size : '',
+      '—',
+    ),
+    plotType: dash(row.plotType || row.propertyType, 'Plot'),
+    price: Number(row.price) || 0,
+    pricePerUnit: dash(row.pricePerUnit),
+    image,
+    gallery: images.length ? images : image ? [image] : [],
+    tags: Array.isArray(row.tags) ? row.tags : [],
+    agentId: String(row.agentId || row.agencyId || agent.id || '').trim(),
+    plotNumber: dash(row.plotNumber || row.plotNo),
+    block: dash(row.block || row.projectName),
+    dimensions: dash(row.dimensions),
+    possession:
+      typeof row.possession === 'boolean'
+        ? row.possession
+          ? 'Possession available'
+          : 'Possession pending'
+        : dash(row.possession, 'Possession pending'),
+    ownership: dash(row.ownership),
+    developmentCharges: dash(row.developmentCharges),
+    listedOn: row.listedOn || row.listedAt || row.createdOn || null,
+    updatedOn: row.updatedOn || row.modifiedOn || null,
+    description: dash(row.description || row.about, 'Details coming soon.'),
+    highlights: Array.isArray(row.highlights) ? row.highlights : [],
+    features: Array.isArray(row.features) ? row.features : [],
+    nearby: Array.isArray(row.nearby) ? row.nearby : [],
+    documents: Array.isArray(row.documents) ? row.documents : [],
+    agent: {
+      id: String(agent.id || row.agentId || row.agencyId || '').trim(),
+      name: dash(agent.name, 'Agent'),
+      agency: dash(agent.agency, 'Agency'),
+      avatar: String(agent.avatar || '').trim() || AVATAR_FALLBACK,
+      phone: String(agent.phone || '').trim(),
+      email: String(agent.email || '').trim(),
+      whatsapp: String(agent.whatsapp || agent.phone || '').trim(),
+      responseTime: dash(agent.responseTime, 'Usually within a day'),
+    },
+  }
+}
 
 /**
  * Plot detail screen — `/plots/:id`.
@@ -62,6 +140,14 @@ const CONTACT_TIMES = [
   'Afternoon (12 PM - 4 PM)',
   'Evening (4 PM - 8 PM)',
 ]
+
+function accountDefaults(account = {}) {
+  return {
+    name: String(account.fullname || account.name || '').trim(),
+    email: String(account.email || '').trim(),
+    phone: String(account.phoneNumber || account.phone || '').trim(),
+  }
+}
 
 /** Labelled form control wrapper. */
 function Field({ label, htmlFor, hint, children }) {
@@ -149,7 +235,7 @@ function PlotGallery({ plot }) {
         </span>
 
         <div className="absolute bottom-4 left-4 flex flex-wrap gap-1.5">
-          {plot.tags.map((tag) => (
+          {(plot.tags || []).map((tag) => (
             <span
               key={tag}
               className="rounded-full bg-white/90 px-2.5 py-1 text-[10px] font-bold tracking-wide text-brand uppercase backdrop-blur"
@@ -263,14 +349,21 @@ function PlotInformation({ plot }) {
       </DetailSection>
 
       <DetailSection icon={ListChecks} title="Plot Highlights">
-        <ul className="grid gap-3 sm:grid-cols-2">
-          {plot.highlights.map((highlight) => (
-            <li key={highlight} className="flex items-start gap-2.5 text-sm font-medium text-slate-700">
-              <Check className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
-              {highlight}
-            </li>
-          ))}
-        </ul>
+        {plot.highlights?.length ? (
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {plot.highlights.map((highlight) => (
+              <li
+                key={highlight}
+                className="flex items-start gap-2.5 text-sm font-medium text-slate-700"
+              >
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                {highlight}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-slate-500">No highlights listed yet.</p>
+        )}
       </DetailSection>
     </div>
   )
@@ -284,23 +377,125 @@ function PlotInformation({ plot }) {
  * `POST /api/plots/:id/enquiries` call needs no markup changes.
  */
 function EnquiryForm({ plot, agent }) {
-  const [sent, setSent] = useState(false)
-  const agency = agent ? agent.agency : 'our team'
-  const responseTime = agent ? agent.responseTime.toLowerCase() : 'within 24 hours'
+  const session = useSession()
+  const defaults = useMemo(
+    () => accountDefaults(session.account),
+    [session.account],
+  )
+  const [name, setName] = useState(defaults.name)
+  const [email, setEmail] = useState(defaults.email)
+  const [phone, setPhone] = useState(defaults.phone)
+  const [preferredTime, setPreferredTime] = useState(CONTACT_TIMES[0])
+  const [message, setMessage] = useState('')
+  const [submitted, setSubmitted] = useState(() => hasListingQuerySubmitted(plot.id))
+  const [statusReady, setStatusReady] = useState(() => !session.accessToken)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const agency = agent?.agency || 'the agency'
+  const hasToken = Boolean(session.accessToken)
 
-  function handleSubmit(event) {
+  useEffect(() => {
+    setName(defaults.name)
+    setEmail(defaults.email)
+    setPhone(defaults.phone)
+  }, [defaults.name, defaults.email, defaults.phone])
+
+  useEffect(() => {
+    let cancelled = false
+
+    ;(async () => {
+      if (hasListingQuerySubmitted(plot.id)) {
+        setSubmitted(true)
+        setStatusReady(true)
+        return
+      }
+
+      if (!hasToken) {
+        setStatusReady(true)
+        return
+      }
+
+      setStatusReady(false)
+      try {
+        const status = await webApi(
+          `/client-queries/status/${encodeURIComponent(plot.id)}`,
+          { auth: true },
+        )
+        if (cancelled) return
+        if (status?.alreadySubmitted) {
+          markListingQuerySubmitted(plot.id)
+          setSubmitted(true)
+        }
+      } catch {
+        // keep form available if status check fails
+      } finally {
+        if (!cancelled) setStatusReady(true)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [plot.id, hasToken])
+
+  async function handleSubmit(event) {
     event.preventDefault()
-    const payload = Object.fromEntries(new FormData(event.currentTarget))
-    createClientQuery({
-      agencyId: agent?.id || plot.agentId,
-      listingId: plot.id,
-      name: payload.name,
-      phone: payload.phone,
-      email: payload.email,
-      message: payload.message,
-    })
-    event.currentTarget.reset()
-    setSent(true)
+    setError('')
+
+    const agencyId = String(agent?.id || plot.agentId || '').trim()
+    if (!agencyId || !plot.id) {
+      setError('Missing agency or plot details for this listing.')
+      return
+    }
+
+    setLoading(true)
+    try {
+      await webApi('/client-queries', {
+        method: 'POST',
+        auth: hasToken,
+        body: JSON.stringify({
+          fullName: name.trim(),
+          phoneNumber: phone.trim(),
+          emailAddress: email.trim(),
+          message: message.trim(),
+          bestTimeToCall: preferredTime,
+          termsAndCondition: true,
+          agencyInfo: {
+            id: agencyId,
+            name: agent?.agency || 'Agency',
+            ownerName: agent?.name || '',
+          },
+          propertyInfo: {
+            id: plot.id,
+            title: plot.title,
+            purpose: plot.purpose === 'rent' ? 'rent' : 'sell',
+          },
+        }),
+      })
+      markListingQuerySubmitted(plot.id)
+      setSubmitted(true)
+    } catch (err) {
+      if (err?.status === 409 || err?.data?.alreadySubmitted) {
+        markListingQuerySubmitted(plot.id)
+        setSubmitted(true)
+        return
+      }
+      setError(err?.message || 'Could not submit your query. Please try again.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  if (!statusReady) {
+    return (
+      <div className={PANEL_CLASS}>
+        <p className="text-sm font-semibold text-slate-500">Checking your enquiry status…</p>
+      </div>
+    )
+  }
+
+  if (submitted) {
+    return <ListingQuerySubmitted agencyName={agency} listingLabel="plot" />
   }
 
   return (
@@ -311,8 +506,7 @@ function EnquiryForm({ plot, agent }) {
       <h2 className="font-display text-xl font-extrabold text-slate-900">Submit Your Query</h2>
       <span className="mt-3 block h-1.5 w-16 rounded-full bg-brand" aria-hidden="true" />
       <p className="mt-4 text-sm leading-relaxed text-slate-600">
-        Share your details and {agency} will get back to you about this plot — usually{' '}
-        {responseTime}.
+        Share your details and {agency} will get back to you about this plot.
       </p>
 
       {agent && (
@@ -342,6 +536,8 @@ function EnquiryForm({ plot, agent }) {
             type="text"
             required
             autoComplete="name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Ahmed Raza"
             className={FIELD_CLASS}
           />
@@ -357,6 +553,8 @@ function EnquiryForm({ plot, agent }) {
             autoComplete="tel"
             pattern="[0-9+\(\)\s\-]{7,20}"
             title="Enter a valid phone number, e.g. +92 300 0000000"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
             placeholder="+92 300 0000000"
             className={FIELD_CLASS}
           />
@@ -368,6 +566,8 @@ function EnquiryForm({ plot, agent }) {
             name="email"
             type="email"
             autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
             className={FIELD_CLASS}
           />
@@ -378,7 +578,8 @@ function EnquiryForm({ plot, agent }) {
             <select
               id="plot-time"
               name="preferredTime"
-              defaultValue={CONTACT_TIMES[0]}
+              value={preferredTime}
+              onChange={(e) => setPreferredTime(e.target.value)}
               className={`${FIELD_CLASS} appearance-none pr-10`}
             >
               {CONTACT_TIMES.map((slot) => (
@@ -399,6 +600,8 @@ function EnquiryForm({ plot, agent }) {
             id="plot-message"
             name="message"
             rows={4}
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
             placeholder="Ask about possession, the transfer timeline, a site visit or the payment plan."
             className={`${FIELD_CLASS} resize-y`}
           />
@@ -421,10 +624,11 @@ function EnquiryForm({ plot, agent }) {
 
       <button
         type="submit"
-        className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-brand/25 transition hover:-translate-y-0.5 hover:bg-brand-dark hover:shadow-xl"
+        disabled={loading}
+        className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-brand/25 transition hover:-translate-y-0.5 hover:bg-brand-dark hover:shadow-xl disabled:cursor-not-allowed disabled:opacity-70"
       >
         <Send className="h-4 w-4" aria-hidden="true" />
-        Submit Query
+        {loading ? 'Submitting…' : 'Submit Query'}
       </button>
 
       <p className="mt-4 flex items-center justify-center gap-2 text-center text-[11px] font-semibold text-slate-500">
@@ -432,15 +636,14 @@ function EnquiryForm({ plot, agent }) {
         Your details stay private and are never shared.
       </p>
 
-      {sent && (
+      {error ? (
         <p
-          role="status"
-          className="mt-5 flex items-start gap-2.5 rounded-xl bg-brand-soft px-4 py-3 text-xs font-semibold text-brand ring-1 ring-brand/15"
+          role="alert"
+          className="mt-5 rounded-xl bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 ring-1 ring-rose-200"
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-          Thanks — your query is with {agency}. Expect a call {responseTime}.
+          {error}
         </p>
-      )}
+      ) : null}
     </form>
   )
 }
@@ -449,38 +652,50 @@ function EnquiryForm({ plot, agent }) {
 function AgencyPanel({ agent }) {
   if (!agent) return null
 
-  const whatsappLink = `https://wa.me/${agent.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
-    'I would like more details about a featured plot listed on Pakistan Property Portal.',
-  )}`
+  const phone = String(agent.phone || agent.whatsapp || '').trim()
+  const whatsappNumber = phone.replace(/\D/g, '')
+  const whatsappLink = whatsappNumber
+    ? `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(
+        'I would like more details about a featured plot listed on Pakistan Property Portal.',
+      )}`
+    : null
 
   return (
     <section className={PANEL_CLASS}>
       <h2 className="font-display text-base font-bold text-slate-900">Or Contact the Agency</h2>
       <ul className="mt-4 space-y-4">
-        <DetailRow icon={Building2} label="Agency" value={agent.agency} />
-        <DetailRow icon={UserRound} label="Listing Agent" value={agent.name} />
-        <DetailRow icon={Clock3} label="Typical Response" value={agent.responseTime} />
-        <DetailRow icon={Phone} label="Phone" value={agent.phone} />
-        <DetailRow icon={Mail} label="Email" value={agent.email} />
+        <DetailRow icon={Building2} label="Agency" value={dash(agent.agency)} />
+        <DetailRow icon={UserRound} label="Listing Agent" value={dash(agent.name)} />
+        <DetailRow
+          icon={Clock3}
+          label="Typical Response"
+          value={dash(agent.responseTime, 'Usually within a day')}
+        />
+        <DetailRow icon={Phone} label="Phone" value={dash(phone)} />
+        <DetailRow icon={Mail} label="Email" value={dash(agent.email)} />
       </ul>
 
       <div className="mt-6 grid gap-3 sm:grid-cols-2">
-        <a
-          href={`tel:${agent.phone}`}
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-brand/20 bg-white px-4 py-3 text-sm font-bold text-brand transition hover:bg-brand-soft"
-        >
-          <Phone className="h-4 w-4" aria-hidden="true" />
-          Call Now
-        </a>
-        <a
-          href={whatsappLink}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 py-3 text-sm font-bold text-white shadow-lg shadow-[#25D366]/25 transition hover:bg-[#1EBE57]"
-        >
-          <MessageCircle className="h-4 w-4" aria-hidden="true" />
-          WhatsApp
-        </a>
+        {phone ? (
+          <a
+            href={`tel:${phone}`}
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-brand/20 bg-white px-4 py-3 text-sm font-bold text-brand transition hover:bg-brand-soft"
+          >
+            <Phone className="h-4 w-4" aria-hidden="true" />
+            Call Now
+          </a>
+        ) : null}
+        {whatsappLink ? (
+          <a
+            href={whatsappLink}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 py-3 text-sm font-bold text-white shadow-lg shadow-[#25D366]/25 transition hover:bg-[#1EBE57]"
+          >
+            <MessageCircle className="h-4 w-4" aria-hidden="true" />
+            WhatsApp
+          </a>
+        ) : null}
       </div>
     </section>
   )
@@ -527,16 +742,81 @@ function PlotNotFound({ id }) {
 
 export default function PlotDetail() {
   const { id } = useParams()
-  const plot = getPlotById(id)
+  const [plot, setPlot] = useState(null)
+  const [morePlots, setMorePlots] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  if (!plot) return <PlotNotFound id={id} />
+  useEffect(() => {
+    let cancelled = false
 
-  const agent = getAgentById(plot.agentId)
-  const morePlots = getOtherPlots(plot.id, 3)
+    ;(async () => {
+      if (!id) {
+        setPlot(null)
+        setError('Missing plot id')
+        setLoading(false)
+        return
+      }
+
+      setLoading(true)
+      setError('')
+      setPlot(null)
+
+      try {
+        const row = await webApi(`/properties/public/${encodeURIComponent(id)}`)
+        if (cancelled) return
+
+        const normalized = normalizePlot(row)
+        if (!normalized) {
+          setError('Plot not found')
+          return
+        }
+        setPlot(normalized)
+
+        try {
+          const discover = await webApi('/plots/discover?limit=8')
+          if (cancelled) return
+          const items = Array.isArray(discover?.items)
+            ? discover.items
+            : Array.isArray(discover)
+              ? discover
+              : []
+          setMorePlots(
+            items
+              .filter((item) => String(item.id || item._id) !== normalized.id)
+              .slice(0, 3),
+          )
+        } catch {
+          if (!cancelled) setMorePlots([])
+        }
+      } catch (err) {
+        if (cancelled) return
+        setPlot(null)
+        setError(err?.message || 'Could not load plot.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [id])
+
+  if (loading) {
+    return (
+      <section className="flex min-h-[50vh] items-center justify-center bg-brand-soft px-4 py-20">
+        <p className="text-sm font-semibold text-slate-500">Loading plot details…</p>
+      </section>
+    )
+  }
+
+  if (!plot) return <PlotNotFound id={id || error} />
+
+  const agent = plot.agent
 
   return (
     <>
-      {/* ------------------------------------------- 1. Plot + call-back form */}
       <section className="relative isolate overflow-hidden bg-white pb-16 sm:pb-20 lg:pb-24">
         <div
           className="pointer-events-none absolute -top-32 -left-24 -z-10 h-80 w-80 rounded-full bg-brand/10 blur-3xl"
@@ -559,14 +839,12 @@ export default function PlotDetail() {
           </div>
 
           <div className="mt-8 grid gap-10 lg:grid-cols-12 lg:gap-8 xl:gap-12">
-            {/* Plot information */}
             <div className="lg:col-span-7 xl:col-span-8">
               <PlotGallery plot={plot} />
               <PlotSummary plot={plot} />
               <PlotInformation plot={plot} />
             </div>
 
-            {/* Agency call-back rail */}
             <aside className="lg:col-span-5 xl:col-span-4">
               <div className="space-y-6 lg:sticky lg:top-24">
                 <EnquiryForm plot={plot} agent={agent} />
@@ -577,7 +855,6 @@ export default function PlotDetail() {
         </div>
       </section>
 
-      {/* --------------------------------------------- 2. Explore more plots */}
       <section id="explore-more-plots" className="bg-brand-soft py-16 sm:py-20 lg:py-24">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <SectionHeading
@@ -597,7 +874,7 @@ export default function PlotDetail() {
 
           <div className="mt-12 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
             {morePlots.map((other) => (
-              <PlotCard key={other.id} plot={other} />
+              <PlotCard key={other.id || other._id} plot={other} />
             ))}
           </div>
         </div>

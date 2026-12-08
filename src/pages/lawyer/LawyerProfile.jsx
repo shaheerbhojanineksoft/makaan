@@ -13,6 +13,7 @@ import {
 
 import Logo from '../../components/ui/Logo'
 import Toast from '../../components/ui/Toast'
+import { CITIES } from '../../data/filters'
 import { webApi } from '../../utils/api'
 import {
   getLawyerProfile,
@@ -427,14 +428,22 @@ export default function LawyerProfile({ onSignOut }) {
                 />
               </Field>
 
-              <Field label="Location *">
-                <input
+                  <Field label="Location *">
+                <select
                   className={FIELD}
                   value={form.city}
                   onChange={(e) => set('city', e.target.value)}
-                  placeholder="e.g. Lahore"
                   required
-                />
+                >
+                  <option value="" disabled>
+                    Select city
+                  </option>
+                  {CITIES.map((city) => (
+                    <option key={city} value={city}>
+                      {city}
+                    </option>
+                  ))}
+                </select>
               </Field>
 
               <div>

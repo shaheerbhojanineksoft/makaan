@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 
 import PlotCard from '../components/PlotCard'
+import { CITIES } from '../data/filters'
 import { getMergedPlots, useAgencyStore } from '../utils/agencyStore'
 import { formatPKR } from '../utils/format'
 
@@ -58,7 +59,7 @@ const INITIAL_FILTERS = {
 
 function catalogMeta(catalog) {
   return {
-    cities: [...new Set(catalog.map((p) => p.city))].sort(),
+    cities: CITIES,
     featureTags: [...new Set(catalog.flatMap((plot) => plot.tags ?? []))].sort(),
   }
 }

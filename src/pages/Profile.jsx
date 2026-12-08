@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Camera, Mail, Phone, UserRound } from 'lucide-react'
+import { Camera, Mail, MapPin, Phone, UserRound } from 'lucide-react'
 
 import Toast from '../components/ui/Toast'
+import { CITIES } from '../data/filters'
 import { webApi } from '../utils/api'
 import {
   getSession,
@@ -52,6 +53,7 @@ function buildForm(account = {}) {
     name: displayOrDash(account.fullname || account.name),
     email: displayOrDash(account.email),
     phone: displayOrDash(account.phoneNumber || account.phone),
+    city: (account.city || '').trim(),
     profilePicture: (account.profilePicture || account.avatar || '').trim(),
   }
 }
@@ -110,13 +112,14 @@ export default function Profile() {
     const payload = {
       name: fromFormValue(form.name),
       phone: fromFormValue(form.phone),
+      city: fromFormValue(form.city),
       profilePicture: fromFormValue(form.profilePicture),
       isProfileCompleted: true,
     }
 
-    if (!payload.name || !payload.phone) {
+    if (!payload.name || !payload.phone || !payload.city) {
       setToastVariant('error')
-      setToast('Name and phone are required.')
+      setToast('Name, phone, and city are required.')
       return
     }
 
@@ -135,7 +138,15 @@ export default function Profile() {
         auth: true,
         body: JSON.stringify(payload),
       })
-      updateSessionAccount(updated || { ...session.account, ...payload, fullname: payload.name, phoneNumber: payload.phone })
+      updateSessionAccount(
+        updated || {
+          ...session.account,
+          ...payload,
+          fullname: payload.name,
+          phoneNumber: payload.phone,
+          city: payload.city,
+        },
+      )
       setToastVariant('success')
       setToast('Profile updated successfully.')
       window.setTimeout(() => {
@@ -262,6 +273,31 @@ export default function Profile() {
                   className={`${FIELD_CLASS} pl-10`}
                   placeholder="03XXXXXXXXX"
                 />
+              </div>
+            </Field>
+
+            <Field label="City" htmlFor="profile-city">
+              <div className="relative">
+                <MapPin
+                  className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-brand"
+                  aria-hidden="true"
+                />
+                <select
+                  id="profile-city"
+                  required
+                  value={form.city}
+                  onChange={(event) => set('city', event.target.value)}
+                  className={`${FIELD_CLASS} pl-10`}
+                >
+                  <option value="" disabled>
+                    Select your city
+                  </option>
+                  {CITIES.map((city) => (
+                    <option key={city} value={city}>
+                      {city}
+                    </option>
+                  ))}
+                </select>
               </div>
             </Field>
 

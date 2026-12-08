@@ -51,6 +51,28 @@ export function timeAgo(isoDate) {
   return months === 1 ? 'Added 1 month ago' : `Added ${months} months ago`
 }
 
+/** Compact listing age for cards: `Posted: 1d ago`. */
+export function postedAgo(isoDate) {
+  if (!isoDate) return ''
+  const ms = Date.now() - new Date(isoDate).getTime()
+  if (Number.isNaN(ms) || ms < 0) return 'Posted: just now'
+
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 60) return minutes <= 1 ? 'Posted: just now' : `Posted: ${minutes}m ago`
+
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `Posted: ${hours}h ago`
+
+  const days = Math.floor(hours / 24)
+  if (days < 30) return `Posted: ${days}d ago`
+
+  const months = Math.floor(days / 30)
+  if (months < 12) return `Posted: ${months}mo ago`
+
+  const years = Math.floor(months / 12)
+  return `Posted: ${years}y ago`
+}
+
 /** Formats an ISO date as `Dec 2027`. */
 export function formatMonthYear(isoDate) {
   return new Date(isoDate).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })

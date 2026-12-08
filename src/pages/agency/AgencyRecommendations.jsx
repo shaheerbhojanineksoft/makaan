@@ -1,28 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useOutletContext } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Eye, FilePlus2, MapPin, Pencil, Trash2, X } from 'lucide-react'
 
 import Badge from '../../components/ui/Badge'
-import {
-  deleteRecommendation,
-  getRecommendationsByAgent,
-} from '../../data/recommendations'
+import { webApi } from '../../utils/api'
 import { formatMonthYear } from '../../utils/format'
 
 const STATUS_VARIANT = {
   published: 'solid',
-  pending: 'amber',
   draft: 'green',
-  changes_requested: 'amber',
-  rejected: 'amber',
 }
 
 const STATUS_LABEL = {
   published: 'Published',
-  pending: 'Pending',
   draft: 'Draft',
-  changes_requested: 'Changes requested',
-  rejected: 'Rejected',
 }
 
 function DetailItem({ label, value }) {
@@ -40,20 +31,8 @@ function RecommendationDetailModal({ recommendation, onClose }) {
   const content =
     Array.isArray(recommendation.content) && recommendation.content.length
       ? recommendation.content
-      : [
-          recommendation.whyRecommend && {
-            heading: 'Why we recommend it',
-            value: recommendation.whyRecommend,
-          },
-          recommendation.marketInsights && {
-            heading: 'Market insights',
-            value: recommendation.marketInsights,
-          },
-          recommendation.futureProspects && {
-            heading: 'Future prospects',
-            value: recommendation.futureProspects,
-          },
-        ].filter(Boolean)
+      : []
+  const id = recommendation._id || recommendation.id
 
   useEffect(() => {
     const onKey = (event) => {
@@ -131,7 +110,11 @@ function RecommendationDetailModal({ recommendation, onClose }) {
             <DetailItem label="Category" value={recommendation.category} />
             <DetailItem
               label="Updated"
-              value={recommendation.updatedAt ? formatMonthYear(recommendation.updatedAt) : ''}
+              value={
+                recommendation.updatedAt || recommendation.modifiedOn
+                  ? formatMonthYear(recommendation.updatedAt || recommendation.modifiedOn)
+                  : ''
+              }
             />
             <DetailItem label="City" value={recommendation.city} />
             <DetailItem label="Location" value={recommendation.location} />
@@ -156,7 +139,7 @@ function RecommendationDetailModal({ recommendation, onClose }) {
           <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
             {recommendation.status === 'draft' && (
               <Link
-                to={`/agency/recommendations/${recommendation.id}/edit`}
+                to={`/agency/recommendations/${id}/edit`}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2.5 text-sm font-bold text-white shadow-md shadow-brand/20 transition hover:bg-brand-dark"
               >
                 <Pencil className="h-4 w-4" />
@@ -178,20 +161,57 @@ function RecommendationDetailModal({ recommendation, onClose }) {
 }
 
 export default function AgencyRecommendations() {
-  const { agencyId } = useOutletContext()
-  const [tick, setTick] = useState(0)
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [selected, setSelected] = useState(null)
-  const rows = useMemo(
-    () => getRecommendationsByAgent(agencyId),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [agencyId, tick],
-  )
+  const [deletingId, setDeletingId] = useState('')
 
-  function onDelete(id) {
-    if (!window.confirm('Delete this recommendation?')) return
-    deleteRecommendation(id)
-    if (selected?.id === id) setSelected(null)
-    setTick((value) => value + 1)
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await webApi('/recommendations', { auth: true })
+        if (!cancelled) {
+          setRows(
+            (Array.isArray(data) ? data : []).map((item) => ({
+              ...item,
+              id: item._id || item.id,
+            })),
+          )
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setRows([])
+          setError(err?.message || 'Could not load recommendations.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function onDelete(id) {
+    if (!id || deletingId) return
+    setDeletingId(id)
+    setError('')
+    try {
+      await webApi(`/recommendations/${id}`, {
+        method: 'DELETE',
+        auth: true,
+      })
+      setRows((list) => list.filter((row) => (row._id || row.id) !== id))
+      if ((selected?._id || selected?.id) === id) setSelected(null)
+    } catch (err) {
+      setError(err?.message || 'Could not delete recommendation.')
+    } finally {
+      setDeletingId('')
+    }
   }
 
   return (
@@ -215,68 +235,80 @@ export default function AgencyRecommendations() {
         </Link>
       </div>
 
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
+
       <div className="space-y-3 md:hidden">
-        {rows.length === 0 ? (
+        {loading ? (
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">
+            Loading recommendations…
+          </div>
+        ) : rows.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">
             No recommendations yet. Create your first insight.
           </div>
         ) : (
-          rows.map((row) => (
-            <article
-              key={row.id}
-              className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm"
-            >
-              <div className="flex gap-3 p-3">
-                <img
-                  src={row.image || row.coverImage}
-                  alt=""
-                  className="h-20 w-24 shrink-0 rounded-xl bg-brand-soft object-cover"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <h2 className="font-bold text-slate-900">{row.title}</h2>
-                    <Badge variant={STATUS_VARIANT[row.status] || 'green'}>
-                      {STATUS_LABEL[row.status] || row.status}
-                    </Badge>
+          rows.map((row) => {
+            const id = row._id || row.id
+            return (
+              <article
+                key={id}
+                className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm"
+              >
+                <div className="flex gap-3 p-3">
+                  <img
+                    src={row.image || row.coverImage}
+                    alt=""
+                    className="h-20 w-24 shrink-0 rounded-xl bg-brand-soft object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <h2 className="font-bold text-slate-900">{row.title}</h2>
+                      <Badge variant={STATUS_VARIANT[row.status] || 'green'}>
+                        {STATUS_LABEL[row.status] || row.status}
+                      </Badge>
+                    </div>
+                    {row.projectName ? (
+                      <p className="mt-1 truncate text-xs text-slate-500">{row.projectName}</p>
+                    ) : null}
+                    <p className="mt-2 text-xs font-semibold text-slate-600">{row.category}</p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {row.updatedAt || row.modifiedOn
+                        ? formatMonthYear(row.updatedAt || row.modifiedOn)
+                        : '—'}
+                    </p>
                   </div>
-                  {row.projectName ? (
-                    <p className="mt-1 truncate text-xs text-slate-500">{row.projectName}</p>
-                  ) : null}
-                  <p className="mt-2 text-xs font-semibold text-slate-600">{row.category}</p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    {row.updatedAt ? formatMonthYear(row.updatedAt) : '—'}
-                  </p>
                 </div>
-              </div>
-              <div className="flex flex-wrap gap-2 border-t border-slate-100 p-3">
-                <button
-                  type="button"
-                  onClick={() => setSelected(row)}
-                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold text-brand hover:bg-brand-soft"
-                >
-                  <Eye className="h-3.5 w-3.5" />
-                  View
-                </button>
-                {row.status === 'draft' ? (
-                  <Link
-                    to={`/agency/recommendations/${row.id}/edit`}
+                <div className="flex flex-wrap gap-2 border-t border-slate-100 p-3">
+                  <button
+                    type="button"
+                    onClick={() => setSelected(row)}
                     className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold text-brand hover:bg-brand-soft"
                   >
-                    <Pencil className="h-3.5 w-3.5" />
-                    Edit
-                  </Link>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => onDelete(row.id)}
-                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-rose-200 px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete
-                </button>
-              </div>
-            </article>
-          ))
+                    <Eye className="h-3.5 w-3.5" />
+                    View
+                  </button>
+                  {row.status === 'draft' ? (
+                    <Link
+                      to={`/agency/recommendations/${id}/edit`}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-bold text-brand hover:bg-brand-soft"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Edit
+                    </Link>
+                  ) : null}
+                  <button
+                    type="button"
+                    disabled={deletingId === id}
+                    onClick={() => onDelete(id)}
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-rose-200 px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {deletingId === id ? '…' : 'Delete'}
+                  </button>
+                </div>
+              </article>
+            )
+          })
         )}
       </div>
 
@@ -294,67 +326,80 @@ export default function AgencyRecommendations() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map((row) => (
-                <tr key={row.id} className="hover:bg-slate-50/80">
-                  <td className="px-4 py-3">
-                    <img
-                      src={row.image || row.coverImage}
-                      alt=""
-                      className="h-14 w-[4.5rem] rounded-lg object-cover bg-brand-soft"
-                    />
-                  </td>
-                  <td className="px-4 py-3">
-                    <p className="font-bold text-slate-900">{row.title}</p>
-                    {row.projectName && (
-                      <p className="mt-0.5 text-xs text-slate-500">{row.projectName}</p>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">{row.category}</td>
-                  <td className="px-4 py-3">
-                    <Badge variant={STATUS_VARIANT[row.status] || 'green'}>
-                      {STATUS_LABEL[row.status] || row.status}
-                    </Badge>
-                  </td>
-                  <td className="px-4 py-3 text-slate-500">
-                    {row.updatedAt ? formatMonthYear(row.updatedAt) : '—'}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSelected(row)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        View
-                      </button>
-                      {row.status === 'draft' && (
-                        <Link
-                          to={`/agency/recommendations/${row.id}/edit`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Edit
-                        </Link>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onDelete(row.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Delete
-                      </button>
-                    </div>
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                    Loading recommendations…
                   </td>
                 </tr>
-              ))}
-              {rows.length === 0 && (
+              ) : rows.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
                     No recommendations yet. Create your first insight.
                   </td>
                 </tr>
+              ) : (
+                rows.map((row) => {
+                  const id = row._id || row.id
+                  return (
+                    <tr key={id} className="hover:bg-slate-50/80">
+                      <td className="px-4 py-3">
+                        <img
+                          src={row.image || row.coverImage}
+                          alt=""
+                          className="h-14 w-[4.5rem] rounded-lg object-cover bg-brand-soft"
+                        />
+                      </td>
+                      <td className="px-4 py-3">
+                        <p className="font-bold text-slate-900">{row.title}</p>
+                        {row.projectName && (
+                          <p className="mt-0.5 text-xs text-slate-500">{row.projectName}</p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">{row.category}</td>
+                      <td className="px-4 py-3">
+                        <Badge variant={STATUS_VARIANT[row.status] || 'green'}>
+                          {STATUS_LABEL[row.status] || row.status}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3 text-slate-500">
+                        {row.updatedAt || row.modifiedOn
+                          ? formatMonthYear(row.updatedAt || row.modifiedOn)
+                          : '—'}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelected(row)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            View
+                          </button>
+                          {row.status === 'draft' && (
+                            <Link
+                              to={`/agency/recommendations/${id}/edit`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              Edit
+                            </Link>
+                          )}
+                          <button
+                            type="button"
+                            disabled={deletingId === id}
+                            onClick={() => onDelete(id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {deletingId === id ? '…' : 'Delete'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>

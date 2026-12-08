@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   BadgeCheck,
   Building2,
   CheckCircle2,
   ChevronDown,
   Clock,
+  Hourglass,
   Mail,
   MapPin,
   MessageCircle,
@@ -17,44 +18,122 @@ import {
 import SectionHeading from '../components/ui/SectionHeading'
 import Badge from '../components/ui/Badge'
 import { CONTACT } from '../data/siteConfig'
+import { webApi } from '../utils/api'
+import {
+  formatRemaining,
+  getLocalLastTicketRaise,
+  getRemainingMs,
+  setLocalLastTicketRaise,
+} from '../utils/contactCooldown'
+import { updateSessionAccount, useSession } from '../utils/session'
 
 const HERO_IMAGE =
   'https://images.unsplash.com/photo-1600880292203-757bb62b4baf?auto=format&fit=crop&w=1200&q=80'
 
 const CONTACT_REASONS = ['Buying', 'Renting', 'Selling', 'General Inquiry']
 
-const WHATSAPP_LINK = `https://wa.me/${CONTACT.whatsapp}?text=${encodeURIComponent(
+const WHATSAPP_MESSAGE = encodeURIComponent(
   'Hello! I would like to know more about a property on Pakistan Property Portal.',
-)}`
+)
 
-const CALL_LINK = `tel:${CONTACT.phone.replace(/\s/g, '')}`
+const DEFAULT_CONTACT = {
+  email: CONTACT.email,
+  phone: CONTACT.phone,
+  location: `${CONTACT.addressLine1}, ${CONTACT.addressLine2}`,
+  hoursDays: CONTACT.hoursDays,
+  hoursTime: CONTACT.hoursTime,
+  whatsapp: CONTACT.whatsapp,
+  mapDirectionsUrl: CONTACT.mapDirectionsUrl,
+  mapEmbedUrl: CONTACT.mapEmbedUrl,
+  officeName: CONTACT.officeName,
+  addressLine1: CONTACT.addressLine1,
+  addressLine2: CONTACT.addressLine2,
+}
 
-const INFO_CARDS = [
-  {
-    icon: Mail,
-    label: 'Email',
-    value: CONTACT.email,
-    href: `mailto:${CONTACT.email}`,
-  },
-  {
-    icon: Phone,
-    label: 'Phone',
-    value: CONTACT.phone,
-    href: CALL_LINK,
-  },
-  {
-    icon: MapPin,
-    label: 'Office Location',
-    value: `${CONTACT.addressLine1}, ${CONTACT.addressLine2}`,
-    href: CONTACT.mapDirectionsUrl,
-    external: true,
-  },
-  {
-    icon: Clock,
-    label: 'Business Hours',
-    value: `${CONTACT.hoursDays} · ${CONTACT.hoursTime}`,
-  },
-]
+function pickText(...values) {
+  for (const value of values) {
+    const text = String(value || '').trim()
+    if (text) return text
+  }
+  return ''
+}
+
+function formatTimeHm(value, { forcePm = false } = {}) {
+  const match = String(value || '')
+    .trim()
+    .match(/^([01]?\d|2[0-3]):([0-5]\d)$/)
+  if (!match) return ''
+  let hour = Number(match[1])
+  const minute = match[2]
+  if (forcePm) {
+    if (hour > 12) hour -= 12
+    if (hour === 0) hour = 12
+    return `${hour}:${minute} PM`
+  }
+  const suffix = hour >= 12 ? 'PM' : 'AM'
+  hour = hour % 12 || 12
+  return `${hour}:${minute} ${suffix}`
+}
+
+function buildContactFromAdmin(admin) {
+  const phone = pickText(admin?.phone, DEFAULT_CONTACT.phone)
+  const location = pickText(admin?.address, admin?.location, DEFAULT_CONTACT.location)
+  const opens = formatTimeHm(admin?.businessOpensAt)
+  const closes = formatTimeHm(admin?.businessCloseAt, { forcePm: true })
+  const hoursTime =
+    opens && closes ? `${opens} – ${closes}` : DEFAULT_CONTACT.hoursTime
+
+  return {
+    ...DEFAULT_CONTACT,
+    email: pickText(admin?.email, DEFAULT_CONTACT.email),
+    phone,
+    location,
+    hoursTime,
+    whatsapp: phone.replace(/\D/g, '') || DEFAULT_CONTACT.whatsapp,
+    addressLine1: location || DEFAULT_CONTACT.addressLine1,
+    addressLine2: '',
+    mapDirectionsUrl: location
+      ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(location)}`
+      : DEFAULT_CONTACT.mapDirectionsUrl,
+  }
+}
+
+function whatsappHref(whatsappDigits) {
+  return `https://wa.me/${whatsappDigits}?text=${WHATSAPP_MESSAGE}`
+}
+
+function callHref(phone) {
+  return `tel:${String(phone || '').replace(/\s/g, '')}`
+}
+
+function buildInfoCards(contact) {
+  return [
+    {
+      icon: Mail,
+      label: 'Email',
+      value: contact.email,
+      href: `mailto:${contact.email}`,
+    },
+    {
+      icon: Phone,
+      label: 'Phone',
+      value: contact.phone,
+      href: callHref(contact.phone),
+    },
+    {
+      icon: MapPin,
+      label: 'Office Location',
+      value: contact.location,
+      href: contact.mapDirectionsUrl,
+      external: true,
+    },
+    {
+      icon: Clock,
+      label: 'Business Hours',
+      value: `${contact.hoursDays} · ${contact.hoursTime}`,
+    },
+  ]
+}
 
 /** Shared input styling — rounded corners with a subtle green focus ring. */
 const FIELD_CLASS =
@@ -111,31 +190,229 @@ function InfoCard({ icon: Icon, label, value, href, external }) {
   )
 }
 
+function accountDefaults(account = {}) {
+  return {
+    name: String(account.fullname || account.name || '').trim(),
+    email: String(account.email || '').trim(),
+    phone: String(account.phoneNumber || account.phone || '').trim(),
+  }
+}
+
+function pickLatestIso(...values) {
+  const times = values
+    .map((value) => {
+      if (!value) return null
+      const ms = new Date(value).getTime()
+      return Number.isNaN(ms) ? null : { iso: new Date(ms).toISOString(), ms }
+    })
+    .filter(Boolean)
+  if (!times.length) return null
+  times.sort((a, b) => b.ms - a.ms)
+  return times[0].iso
+}
+
+function ContactCooldownPanel({ remainingMs }) {
+  const parts = formatRemaining(remainingMs)
+
+  return (
+    <div className="rounded-3xl border border-slate-200/80 bg-white p-6 shadow-card sm:p-8">
+      <div className="flex flex-col items-center text-center">
+        <span className="grid h-16 w-16 place-items-center rounded-2xl bg-brand-soft text-brand ring-1 ring-brand/15">
+          <Hourglass className="h-7 w-7" aria-hidden="true" />
+        </span>
+        <h2 className="mt-5 font-display text-2xl font-extrabold text-slate-900">
+          Please wait before contacting again
+        </h2>
+        <span className="mt-3 block h-1.5 w-20 rounded-full bg-brand" aria-hidden="true" />
+        <p className="mt-4 max-w-md text-sm leading-relaxed text-slate-600">
+          You already sent a support message. To keep our team focused, you can raise another
+          request after 48 hours.
+        </p>
+
+        <div className="mt-8 grid w-full max-w-sm grid-cols-3 gap-3">
+          {[
+            { label: 'Hours', value: parts.hours },
+            { label: 'Minutes', value: parts.minutes },
+            { label: 'Seconds', value: parts.seconds },
+          ].map((item) => (
+            <div
+              key={item.label}
+              className="rounded-2xl border border-brand/15 bg-gradient-to-br from-brand-soft/80 via-white to-white px-3 py-4 shadow-sm"
+            >
+              <p className="font-display text-3xl font-extrabold tabular-nums text-brand">
+                {item.value}
+              </p>
+              <p className="mt-1 text-[11px] font-bold tracking-wide text-slate-400 uppercase">
+                {item.label}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        <p className="mt-6 flex items-center gap-2 text-xs font-semibold text-slate-500">
+          <Clock className="h-4 w-4 text-brand" aria-hidden="true" />
+          Time remaining: {parts.label}
+        </p>
+      </div>
+    </div>
+  )
+}
+
 /**
  * Left column — the enquiry form.
- *
- * Self-contained: validates with native form constraints, hands the payload to
- * `onSubmit` and shows an inline confirmation. Swap the TODO for a real
- * `POST /api/contact` call once the backend is live.
+ * Posts to `POST /api/contact` → makaan_admin.support_request_from_users
  */
 function ContactForm() {
+  const session = useSession()
+  const userId = session.accountId || session.account?._id || ''
+  const isSignedInUser = session.role === 'user' && Boolean(userId)
+  const defaults = useMemo(
+    () => accountDefaults(session.account),
+    [session.account],
+  )
+  const [name, setName] = useState(defaults.name)
+  const [email, setEmail] = useState(defaults.email)
+  const [phone, setPhone] = useState(defaults.phone)
+  const [reason, setReason] = useState('')
+  const [message, setMessage] = useState('')
   const [sent, setSent] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [lastTicketRaise, setLastTicketRaise] = useState(() =>
+    getLocalLastTicketRaise(userId) || session.account?.lastTicketRaise || null,
+  )
+  const [cooldownReady, setCooldownReady] = useState(!isSignedInUser)
+  const [nowTick, setNowTick] = useState(() => Date.now())
 
-  function handleSubmit(event) {
+  const remainingMs = useMemo(
+    () => getRemainingMs(lastTicketRaise),
+    [lastTicketRaise, nowTick],
+  )
+  const onCooldown = isSignedInUser && remainingMs > 0
+
+  useEffect(() => {
+    if (defaults.name) setName(defaults.name)
+    if (defaults.email) setEmail(defaults.email)
+    if (defaults.phone) setPhone(defaults.phone)
+  }, [defaults.name, defaults.email, defaults.phone])
+
+  useEffect(() => {
+    if (!isSignedInUser || !lastTicketRaise || remainingMs <= 0) return undefined
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [isSignedInUser, lastTicketRaise, remainingMs > 0])
+
+  useEffect(() => {
+    if (!isSignedInUser) {
+      setCooldownReady(true)
+      return undefined
+    }
+
+    let cancelled = false
+    setCooldownReady(false)
+    ;(async () => {
+      const localIso = getLocalLastTicketRaise(userId)
+      try {
+        const data = await webApi('/contact/cooldown', { auth: true })
+        const next = pickLatestIso(
+          data?.lastTicketRaise,
+          localIso,
+          session.account?.lastTicketRaise,
+        )
+        if (!cancelled) {
+          setLastTicketRaise(next)
+          if (next) setLocalLastTicketRaise(userId, next)
+        }
+      } catch {
+        const next = pickLatestIso(localIso, session.account?.lastTicketRaise)
+        if (!cancelled) setLastTicketRaise(next)
+      } finally {
+        if (!cancelled) setCooldownReady(true)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [isSignedInUser, userId])
+
+  async function handleSubmit(event) {
     event.preventDefault()
-    const payload = Object.fromEntries(new FormData(event.currentTarget))
+    if (loading || onCooldown) return
 
-    /* TODO: POST /api/contact */
-    // eslint-disable-next-line no-console
-    console.info('[Contact] message submitted:', payload)
+    const payload = {
+      name: name.trim(),
+      email: email.trim(),
+      phone: phone.trim(),
+      reason: reason.trim(),
+      message: message.trim(),
+    }
 
-    event.currentTarget.reset()
-    setSent(true)
+    if (!payload.name || !payload.email || !payload.phone || !payload.reason) {
+      setError('Please fill in all required fields.')
+      setSent(false)
+      return
+    }
+
+    if (payload.message.length < 20 || payload.message.length > 600) {
+      setError('Message must be between 20 and 600 characters.')
+      setSent(false)
+      return
+    }
+
+    setLoading(true)
+    setError('')
+    setSent(false)
+
+    try {
+      const created = await webApi('/contact', {
+        method: 'POST',
+        auth: isSignedInUser,
+        body: JSON.stringify(payload),
+      })
+      const raisedAt =
+        created?.lastTicketRaise ||
+        created?.createdOn ||
+        new Date().toISOString()
+      setLastTicketRaise(raisedAt)
+      if (userId) setLocalLastTicketRaise(userId, raisedAt)
+      if (isSignedInUser) {
+        updateSessionAccount({ lastTicketRaise: raisedAt })
+      }
+      setReason('')
+      setMessage('')
+      setName(defaults.name || payload.name)
+      setEmail(defaults.email || payload.email)
+      setPhone(defaults.phone || payload.phone)
+      setSent(true)
+    } catch (err) {
+      const raisedAt = err?.data?.lastTicketRaise
+      if (raisedAt) {
+        setLastTicketRaise(raisedAt)
+        if (userId) setLocalLastTicketRaise(userId, raisedAt)
+      }
+      setError(err?.message || 'Could not send your message. Please try again.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  if (!cooldownReady) {
+    return (
+      <div className="rounded-3xl border border-slate-200/80 bg-white p-6 shadow-card sm:p-8">
+        <p className="text-sm font-semibold text-slate-500">Checking contact availability…</p>
+      </div>
+    )
+  }
+
+  if (onCooldown) {
+    return <ContactCooldownPanel remainingMs={remainingMs} />
   }
 
   return (
     <form
       onSubmit={handleSubmit}
+      noValidate
       className="rounded-3xl border border-slate-200/80 bg-white p-6 shadow-card sm:p-8"
     >
       <h2 className="font-display text-2xl font-extrabold text-slate-900">Send Us a Message</h2>
@@ -152,6 +429,8 @@ function ContactForm() {
             type="text"
             required
             autoComplete="name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Ahmed Raza"
             className={FIELD_CLASS}
           />
@@ -164,18 +443,23 @@ function ContactForm() {
             type="email"
             required
             autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.com"
             className={FIELD_CLASS}
           />
         </Field>
 
-        <Field label="Phone Number" htmlFor="contact-phone" hint="Optional">
+        <Field label="Phone Number" htmlFor="contact-phone">
           <input
             id="contact-phone"
             name="phone"
             type="tel"
             inputMode="tel"
+            required
             autoComplete="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
             pattern="[0-9+\(\)\s\-]{7,20}"
             title="Enter a valid phone number, e.g. +92 300 0000000"
             placeholder="+92 300 0000000"
@@ -189,15 +473,16 @@ function ContactForm() {
               id="contact-reason"
               name="reason"
               required
-              defaultValue=""
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
               className={`${FIELD_CLASS} appearance-none pr-10`}
             >
               <option value="" disabled>
                 Select a reason
               </option>
-              {CONTACT_REASONS.map((reason) => (
-                <option key={reason} value={reason}>
-                  {reason}
+              {CONTACT_REASONS.map((item) => (
+                <option key={item} value={item}>
+                  {item}
                 </option>
               ))}
             </select>
@@ -215,20 +500,32 @@ function ContactForm() {
               name="message"
               rows={5}
               required
+              minLength={20}
+              maxLength={600}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
               placeholder="Share the property type, city and budget you have in mind — or ask us anything."
               className={`${FIELD_CLASS} resize-y`}
             />
           </Field>
+          <p className="mt-1.5 text-[11px] font-semibold text-slate-400">
+            20–600 characters
+          </p>
         </div>
       </div>
+
+      {error ? (
+        <p className="mt-5 text-sm font-semibold text-rose-600">{error}</p>
+      ) : null}
 
       <div className="mt-7 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <button
           type="submit"
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-brand/25 transition hover:-translate-y-0.5 hover:bg-brand-dark hover:shadow-xl"
+          disabled={loading}
+          className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-brand/25 transition hover:-translate-y-0.5 hover:bg-brand-dark hover:shadow-xl disabled:cursor-wait disabled:opacity-70"
         >
           <Send className="h-4 w-4" aria-hidden="true" />
-          Send Message
+          {loading ? 'Sending…' : 'Send Message'}
         </button>
 
         <p className="flex items-center gap-2 text-xs font-semibold text-slate-500">
@@ -251,7 +548,9 @@ function ContactForm() {
 }
 
 /** Right column — direct support channels. */
-function ContactDetails() {
+function ContactDetails({ contact }) {
+  const cards = buildInfoCards(contact)
+
   return (
     <div>
       <h2 className="font-display text-2xl font-extrabold text-slate-900">Get in Touch</h2>
@@ -262,13 +561,13 @@ function ContactDetails() {
       </p>
 
       <ul className="mt-7 space-y-3">
-        {INFO_CARDS.map((card) => (
+        {cards.map((card) => (
           <InfoCard key={card.label} {...card} />
         ))}
       </ul>
 
       <a
-        href={WHATSAPP_LINK}
+        href={whatsappHref(contact.whatsapp)}
         target="_blank"
         rel="noreferrer noopener"
         className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#25D366] px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-[#25D366]/30 transition hover:-translate-y-0.5 hover:bg-[#1EBE57] hover:shadow-xl"
@@ -288,6 +587,29 @@ function ContactDetails() {
  *  3. Visit Us            — Karachi head office and an embedded map
  */
 export default function ContactUs() {
+  const [contact, setContact] = useState(DEFAULT_CONTACT)
+
+  useEffect(() => {
+    let cancelled = false
+
+    ;(async () => {
+      try {
+        const admin = await webApi('/admin')
+        if (cancelled || !admin) return
+        setContact(buildContactFromAdmin(admin))
+      } catch {
+        /* keep static fallbacks */
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const whatsappLink = whatsappHref(contact.whatsapp)
+  const phoneLink = callHref(contact.phone)
+
   return (
     <>
       {/* -------------------------------------------- 1. We're Here to Help */}
@@ -326,7 +648,7 @@ export default function ContactUs() {
                 Send Us a Message
               </a>
               <a
-                href={WHATSAPP_LINK}
+                href={whatsappLink}
                 target="_blank"
                 rel="noreferrer noopener"
                 className="inline-flex items-center justify-center gap-2 rounded-xl border border-brand/20 bg-white px-6 py-3.5 text-sm font-bold text-brand transition hover:bg-brand-soft"
@@ -378,10 +700,10 @@ export default function ContactUs() {
               </span>
               <div>
                 <p className="font-display text-sm leading-none font-extrabold text-brand">
-                  {CONTACT.hoursDays}
+                  {contact.hoursDays}
                 </p>
                 <p className="mt-1 text-[11px] font-bold tracking-wide text-slate-500 uppercase">
-                  {CONTACT.hoursTime}
+                  {contact.hoursTime}
                 </p>
               </div>
             </div>
@@ -397,7 +719,7 @@ export default function ContactUs() {
               <ContactForm />
             </div>
             <div className="lg:col-span-5">
-              <ContactDetails />
+              <ContactDetails contact={contact} />
             </div>
           </div>
         </div>
@@ -421,33 +743,31 @@ export default function ContactUs() {
                 </span>
 
                 <h3 className="mt-5 font-display text-lg font-bold text-slate-900">
-                  {CONTACT.officeName}
+                  {contact.officeName}
                 </h3>
 
                 <address className="mt-3 text-sm leading-relaxed not-italic text-slate-600">
-                  {CONTACT.addressLine1}
-                  <br />
-                  {CONTACT.addressLine2}
+                  {contact.location}
                 </address>
 
                 <ul className="mt-5 space-y-3 border-t border-slate-200 pt-5 text-sm">
                   <li className="flex items-center gap-2.5">
                     <Clock className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
                     <span className="font-semibold text-slate-800">
-                      {CONTACT.hoursDays} · {CONTACT.hoursTime}
+                      {contact.hoursDays} · {contact.hoursTime}
                     </span>
                   </li>
                   <li className="flex items-center gap-2.5">
                     <Phone className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
-                    <a href={CALL_LINK} className="font-semibold text-slate-800 hover:text-brand">
-                      {CONTACT.phone}
+                    <a href={phoneLink} className="font-semibold text-slate-800 hover:text-brand">
+                      {contact.phone}
                     </a>
                   </li>
                 </ul>
 
                 <div className="mt-6 sm:mt-auto sm:pt-6">
                   <a
-                    href={CONTACT.mapDirectionsUrl}
+                    href={contact.mapDirectionsUrl}
                     target="_blank"
                     rel="noreferrer noopener"
                     className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-brand/20 bg-white px-5 py-3 text-sm font-bold text-brand transition hover:bg-brand-soft"
@@ -465,13 +785,13 @@ export default function ContactUs() {
                 <div className="flex items-center gap-2.5 px-5 py-4">
                   <MapPin className="h-4 w-4 shrink-0 text-brand-soft" aria-hidden="true" />
                   <p className="text-xs font-bold tracking-wide text-brand-soft uppercase">
-                    {CONTACT.addressLine1}, {CONTACT.addressLine2}
+                    {contact.location}
                   </p>
                 </div>
 
                 <iframe
-                  src={CONTACT.mapEmbedUrl}
-                  title={`Map showing ${CONTACT.officeName} in ${CONTACT.addressLine1}, ${CONTACT.addressLine2}`}
+                  src={contact.mapEmbedUrl}
+                  title={`Map showing ${contact.officeName} at ${contact.location}`}
                   loading="lazy"
                   referrerPolicy="no-referrer-when-downgrade"
                   className="block h-[320px] w-full sm:h-[400px]"

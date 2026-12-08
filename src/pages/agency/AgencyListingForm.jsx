@@ -1,13 +1,16 @@
-import { useState } from 'react'
-import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ImagePlus, X } from 'lucide-react'
 
-import { CITIES } from '../../data/filters'
+import { webApi } from '../../utils/api'
 import {
+  AGENCY_LISTING_CITIES,
+  HIGHLIGHT_SUGGESTIONS,
   LISTING_KINDS,
-  MAX_ABOUT_WORDS,
+  MAX_ABOUT_ALPHABETS,
   MAX_HIGHLIGHT_TAGS,
   MAX_LISTING_IMAGES,
+  MIN_ABOUT_ALPHABETS,
   MIN_HIGHLIGHT_CHARS,
   MIN_LISTING_IMAGES,
   PLOT_PROPERTY_TYPE,
@@ -15,12 +18,16 @@ import {
   PROPERTY_TYPE_OPTIONS,
   PURPOSE_OPTIONS,
   SIZE_AREA_OPTIONS,
-  createListingId,
-  getAgencyListingById,
   getListingImages,
-  upsertAgencyListing,
-  useAgencyStore,
 } from '../../utils/agencyStore'
+
+function toApiKind(kind) {
+  return kind === 'plot' ? 'plot' : 'constructed_property'
+}
+
+function fromApiKind(kind) {
+  return kind === 'plot' ? 'plot' : 'property'
+}
 
 const FIELD =
   'mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-800 outline-none focus:border-brand/40 focus:ring-2 focus:ring-brand/15'
@@ -47,13 +54,6 @@ function Section({ title, children }) {
   )
 }
 
-function countWords(text) {
-  return String(text || '')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length
-}
-
 function countLetters(text) {
   return String(text || '').replace(/[^a-zA-Z]/g, '').length
 }
@@ -62,8 +62,8 @@ function HighlightTagsInput({ tags, onChange }) {
   const [draft, setDraft] = useState('')
   const [localError, setLocalError] = useState('')
 
-  function addTag() {
-    const value = draft.trim()
+  function addValue(raw) {
+    const value = String(raw || '').trim()
     if (!value) return
     if (tags.length >= MAX_HIGHLIGHT_TAGS) {
       setLocalError(`Maximum ${MAX_HIGHLIGHT_TAGS} highlights allowed.`)
@@ -78,31 +78,82 @@ function HighlightTagsInput({ tags, onChange }) {
       return
     }
     onChange([...tags, value])
-    setDraft('')
     setLocalError('')
   }
 
+  function addTag() {
+    addValue(draft)
+    if (draft.trim()) setDraft('')
+  }
+
+  function toggleSuggestion(value) {
+    const exists = tags.some((tag) => tag.toLowerCase() === value.toLowerCase())
+    if (exists) {
+      onChange(tags.filter((tag) => tag.toLowerCase() !== value.toLowerCase()))
+      setLocalError('')
+      return
+    }
+    addValue(value)
+  }
+
+  const customTags = tags.filter(
+    (tag) =>
+      !HIGHLIGHT_SUGGESTIONS.some(
+        (suggestion) => suggestion.toLowerCase() === tag.toLowerCase(),
+      ),
+  )
+
   return (
-    <div>
-      <div className="mt-1.5 flex flex-wrap gap-2">
-        {tags.map((tag) => (
-          <span
-            key={tag}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-brand-soft px-3 py-1.5 text-xs font-bold text-brand"
-          >
-            <span className="truncate">{tag}</span>
-            <button
-              type="button"
-              onClick={() => onChange(tags.filter((item) => item !== tag))}
-              className="grid h-4 w-4 place-items-center rounded-full hover:bg-brand/15"
-              aria-label="Remove highlight"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </span>
-        ))}
+    <div className="space-y-3">
+      <div>
+        <p className="text-[11px] font-bold tracking-wide text-slate-400 uppercase">
+          Suggestions — tap to select
+        </p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {HIGHLIGHT_SUGGESTIONS.map((suggestion) => {
+            const active = tags.some(
+              (tag) => tag.toLowerCase() === suggestion.toLowerCase(),
+            )
+            return (
+              <button
+                key={suggestion}
+                type="button"
+                onClick={() => toggleSuggestion(suggestion)}
+                className={`rounded-full border px-3 py-1.5 text-left text-xs font-bold transition ${
+                  active
+                    ? 'border-brand/30 bg-brand-soft text-brand'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-brand/30 hover:bg-brand-soft'
+                }`}
+              >
+                {suggestion}
+              </button>
+            )
+          })}
+        </div>
       </div>
-      <div className="mt-2 flex gap-2">
+
+      {customTags.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {customTags.map((tag) => (
+            <span
+              key={tag}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-brand-soft px-3 py-1.5 text-xs font-bold text-brand"
+            >
+              <span className="truncate">{tag}</span>
+              <button
+                type="button"
+                onClick={() => onChange(tags.filter((item) => item !== tag))}
+                className="grid h-4 w-4 place-items-center rounded-full hover:bg-brand/15"
+                aria-label="Remove highlight"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="flex gap-2">
         <input
           className={FIELD + ' mt-0'}
           value={draft}
@@ -116,7 +167,7 @@ function HighlightTagsInput({ tags, onChange }) {
               addTag()
             }
           }}
-          placeholder={`Type highlight and press Enter (min ${MIN_HIGHLIGHT_CHARS} letters)`}
+          placeholder={`Type your own highlight (min ${MIN_HIGHLIGHT_CHARS} letters)`}
           disabled={tags.length >= MAX_HIGHLIGHT_TAGS}
         />
         <button
@@ -127,10 +178,11 @@ function HighlightTagsInput({ tags, onChange }) {
           Add
         </button>
       </div>
-      <p className="mt-1.5 text-[11px] text-slate-400">
-        {tags.length}/{MAX_HIGHLIGHT_TAGS} tags · press Enter to save
+
+      <p className="text-[11px] text-slate-400">
+        {tags.length}/{MAX_HIGHLIGHT_TAGS} tags · select suggestions or add your own
       </p>
-      {localError && <p className="mt-1 text-xs font-bold text-rose-600">{localError}</p>}
+      {localError && <p className="text-xs font-bold text-rose-600">{localError}</p>}
     </div>
   )
 }
@@ -227,7 +279,7 @@ function emptyForm(kind = 'property') {
     location: '',
     city: 'Karachi',
     propertyType: kind === 'plot' ? PLOT_PROPERTY_TYPE : 'apartment',
-    purpose: kind === 'plot' ? 'buy' : 'buy',
+    purpose: 'sell',
     price: '',
     bedrooms: '',
     bathrooms: '',
@@ -247,7 +299,9 @@ function emptyForm(kind = 'property') {
 
 function fromListing(listing) {
   const kind =
-    listing.kind === 'plot' || listing.propertyType === PLOT_PROPERTY_TYPE ? 'plot' : 'property'
+    listing.kind === 'plot' || listing.propertyType === PLOT_PROPERTY_TYPE
+      ? 'plot'
+      : fromApiKind(listing.kind)
   const size =
     listing.size && typeof listing.size === 'object'
       ? listing.size
@@ -261,7 +315,10 @@ function fromListing(listing) {
     location: listing.location || '',
     city: listing.city || 'Karachi',
     propertyType: kind === 'plot' ? PLOT_PROPERTY_TYPE : listing.propertyType || 'apartment',
-    purpose: listing.purpose === 'sale' ? 'buy' : listing.purpose || 'buy',
+    purpose:
+      listing.purpose === 'sale' || listing.purpose === 'buy'
+        ? 'sell'
+        : listing.purpose || 'sell',
     price: listing.price ?? '',
     bedrooms: listing.bedrooms ?? listing.beds ?? '',
     bathrooms: listing.bathrooms ?? listing.baths ?? '',
@@ -285,15 +342,44 @@ function fromListing(listing) {
 }
 
 export default function AgencyListingForm() {
-  useAgencyStore()
   const navigate = useNavigate()
   const { id } = useParams()
-  const { agencyId, profile } = useOutletContext()
-  const existing = id ? getAgencyListingById(agencyId, id) : null
-  const isEdit = Boolean(existing)
+  const isEdit = Boolean(id)
 
-  const [form, setForm] = useState(() => (existing ? fromListing(existing) : emptyForm('property')))
+  const [form, setForm] = useState(() => emptyForm('property'))
+  const [loading, setLoading] = useState(isEdit)
+  const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (!id) {
+      setLoading(false)
+      setLoadError('')
+      setForm(emptyForm('property'))
+      return
+    }
+
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setLoadError('')
+      try {
+        const data = await webApi(`/properties/${id}`, { auth: true })
+        if (!cancelled) setForm(fromListing(data || {}))
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err?.message || 'Listing not found')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [id])
 
   function set(key, value) {
     setForm((current) => ({ ...current, [key]: value }))
@@ -325,12 +411,16 @@ export default function AgencyListingForm() {
       about: current.about,
       kind,
       propertyType: kind === 'plot' ? PLOT_PROPERTY_TYPE : 'apartment',
-      purpose: 'buy',
+      purpose:
+        current.purpose === 'buy' || current.purpose === 'sale'
+          ? 'sell'
+          : current.purpose || 'sell',
     }))
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault()
+    if (submitting) return
     setError('')
 
     if (form.images.length < MIN_LISTING_IMAGES) {
@@ -353,13 +443,23 @@ export default function AgencyListingForm() {
       setError('Enter a valid price.')
       return
     }
-    const aboutWords = countWords(form.about)
     if (!form.about.trim()) {
       setError(form.kind === 'plot' ? 'About this plot is required.' : 'About this property is required.')
       return
     }
-    if (aboutWords > MAX_ABOUT_WORDS) {
-      setError(`About text allows maximum ${MAX_ABOUT_WORDS} words (currently ${aboutWords}).`)
+    const aboutLetters = countLetters(form.about)
+    const aboutLabel =
+      form.kind === 'plot' ? 'About this plot' : 'About this property'
+    if (aboutLetters < MIN_ABOUT_ALPHABETS) {
+      setError(
+        `${aboutLabel} needs at least ${MIN_ABOUT_ALPHABETS} alphabets (currently ${aboutLetters}).`,
+      )
+      return
+    }
+    if (aboutLetters > MAX_ABOUT_ALPHABETS) {
+      setError(
+        `${aboutLabel} allows maximum ${MAX_ABOUT_ALPHABETS} alphabets (currently ${aboutLetters}).`,
+      )
       return
     }
     if (form.highlights.length > MAX_HIGHLIGHT_TAGS) {
@@ -373,74 +473,82 @@ export default function AgencyListingForm() {
       }
     }
 
+    if (form.kind !== 'plot' && (form.bedrooms === '' || form.bedrooms == null)) {
+      setError('Bedrooms is required.')
+      return
+    }
+
     const size = { area: form.sizeArea, unit: Number(form.sizeUnit) }
     const images = form.images.slice(0, MAX_LISTING_IMAGES)
-    const base = {
-      id: existing?.id || createListingId(form.kind),
-      kind: form.kind,
+    const payload = {
+      kind: toApiKind(form.kind),
       title: form.title.trim(),
       location: form.location.trim(),
       city: form.city,
-      size,
+      purpose: form.purpose === 'buy' || form.purpose === 'sale' ? 'sell' : form.purpose,
       price: Number(form.price) || 0,
+      size,
       images,
-      image: images[0],
       highlights: form.highlights,
       about: form.about.trim(),
-      description: form.about.trim(),
-      listedAt: existing?.listedAt || new Date().toISOString(),
-      disabled: existing?.disabled || false,
-      agent: profile
-        ? { name: profile.name, agency: profile.agency, avatar: profile.avatar }
-        : existing?.agent,
     }
 
-    let payload
     if (form.kind === 'plot') {
-      payload = {
-        ...base,
-        propertyType: PLOT_PROPERTY_TYPE,
-        purpose: 'buy',
-        plotNo: form.plotNo.trim(),
-        possession: Boolean(form.possession),
-        dimensions: form.dimensions.trim(),
-        ownership: form.ownership.trim(),
-        area: `${size.unit} ${size.area}`,
-      }
+      payload.propertyType = PLOT_PROPERTY_TYPE
+      payload.plotNo = form.plotNo.trim()
+      payload.possession = Boolean(form.possession)
+      payload.dimensions = form.dimensions.trim()
+      payload.ownership = form.ownership.trim()
     } else {
-      if (form.bedrooms === '' || form.bedrooms == null) {
-        setError('Bedrooms is required.')
-        return
-      }
-      payload = {
-        ...base,
-        projectName: form.projectName.trim(),
-        propertyType: form.propertyType,
-        purpose: form.purpose,
-        bedrooms: Number(form.bedrooms) || 0,
-        bathrooms: form.bathrooms === '' ? undefined : Number(form.bathrooms) || 0,
-        parking: form.parking === '' ? undefined : Number(form.parking) || 0,
-        beds: Number(form.bedrooms) || 0,
-        baths: form.bathrooms === '' ? 0 : Number(form.bathrooms) || 0,
-        amenities: [
-          ...form.amenities,
-          ...form.customAmenities
-            .split(',')
-            .map((item) => item.trim())
-            .filter(Boolean),
-        ].filter((item, index, list) => list.indexOf(item) === index),
-        area: `${size.unit} ${size.area}`,
-      }
+      payload.projectName = form.projectName.trim()
+      payload.propertyType = form.propertyType
+      payload.bedrooms = Number(form.bedrooms) || 0
+      if (form.bathrooms !== '') payload.bathrooms = Number(form.bathrooms) || 0
+      if (form.parking !== '') payload.parking = Number(form.parking) || 0
+      payload.amenities = [
+        ...form.amenities,
+        ...form.customAmenities
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean),
+      ].filter((item, index, list) => list.indexOf(item) === index)
     }
 
-    upsertAgencyListing(agencyId, payload)
-    navigate('/agency/listings')
+    setSubmitting(true)
+    try {
+      if (isEdit) {
+        await webApi(`/properties/${id}`, {
+          method: 'PATCH',
+          auth: true,
+          body: JSON.stringify(payload),
+        })
+      } else {
+        await webApi('/properties', {
+          method: 'POST',
+          auth: true,
+          body: JSON.stringify(payload),
+        })
+      }
+      navigate('/agency/listings')
+    } catch (err) {
+      setError(err?.message || (isEdit ? 'Could not update listing.' : 'Could not create listing.'))
+    } finally {
+      setSubmitting(false)
+    }
   }
 
-  if (id && !existing) {
+  if (loading) {
     return (
       <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
-        <p className="font-display text-lg font-bold text-slate-900">Listing not found</p>
+        <p className="text-sm font-semibold text-slate-500">Loading listing…</p>
+      </div>
+    )
+  }
+
+  if (isEdit && loadError) {
+    return (
+      <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">
+        <p className="font-display text-lg font-bold text-slate-900">{loadError}</p>
         <Link to="/agency/listings" className="mt-4 inline-block text-sm font-bold text-brand">
           Back to listings
         </Link>
@@ -448,7 +556,10 @@ export default function AgencyListingForm() {
     )
   }
 
-  const aboutWords = countWords(form.about)
+  const aboutLetters = countLetters(form.about)
+  const aboutOverLimit = aboutLetters > MAX_ABOUT_ALPHABETS
+  const aboutUnderMin =
+    Boolean(form.about.trim()) && aboutLetters < MIN_ABOUT_ALPHABETS
 
   return (
     <div className="space-y-6">
@@ -515,7 +626,7 @@ export default function AgencyListingForm() {
 
             <Field label="City" required>
               <select className={FIELD} value={form.city} onChange={(e) => set('city', e.target.value)}>
-                {CITIES.map((city) => (
+                {AGENCY_LISTING_CITIES.map((city) => (
                   <option key={city} value={city}>
                     {city}
                   </option>
@@ -542,17 +653,17 @@ export default function AgencyListingForm() {
             </Field>
 
             <Field label="Purpose" required>
-              {form.kind === 'plot' ? (
-                <input className={FIELD} value="buy" disabled />
-              ) : (
-                <select className={FIELD} value={form.purpose} onChange={(e) => set('purpose', e.target.value)}>
-                  {PURPOSE_OPTIONS.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <select
+                className={FIELD}
+                value={form.purpose}
+                onChange={(e) => set('purpose', e.target.value)}
+              >
+                {PURPOSE_OPTIONS.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
             </Field>
 
             {form.kind === 'property' ? (
@@ -733,10 +844,10 @@ export default function AgencyListingForm() {
           />
           <p
             className={`mt-1.5 text-[11px] font-semibold ${
-              aboutWords > MAX_ABOUT_WORDS ? 'text-rose-600' : 'text-slate-400'
+              aboutOverLimit || aboutUnderMin ? 'text-rose-600' : 'text-slate-400'
             }`}
           >
-            {aboutWords}/{MAX_ABOUT_WORDS} words
+            {aboutLetters}/{MAX_ABOUT_ALPHABETS} alphabets (min {MIN_ABOUT_ALPHABETS})
           </p>
         </Section>
 
@@ -745,9 +856,10 @@ export default function AgencyListingForm() {
         <div className="flex flex-wrap gap-3 pt-2">
           <button
             type="submit"
-            className="rounded-xl bg-brand px-6 py-3 text-sm font-extrabold text-white shadow-lg shadow-brand/20 transition hover:bg-brand-dark"
+            disabled={submitting}
+            className="rounded-xl bg-brand px-6 py-3 text-sm font-extrabold text-white shadow-lg shadow-brand/20 transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {isEdit ? 'Update listing' : 'Create listing'}
+            {submitting ? 'Saving…' : isEdit ? 'Update listing' : 'Create listing'}
           </button>
           <Link
             to="/agency/listings"

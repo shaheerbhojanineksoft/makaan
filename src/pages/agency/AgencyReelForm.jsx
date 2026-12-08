@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react'
-import { Link, useNavigate, useOutletContext } from 'react-router-dom'
-import { ArrowLeft, Film, X } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { ArrowLeft, Film, ImagePlus, X } from 'lucide-react'
 
 import { CITIES } from '../../data/filters'
+import { webApi } from '../../utils/api'
 import {
   REEL_MAX_SECONDS,
   REEL_MIN_SECONDS,
   REEL_PROJECT_TYPES,
-  createAgencyReel,
 } from '../../utils/agencyReelsStore'
 
 const FIELD =
@@ -21,6 +21,26 @@ function Field({ label, children, hint }) {
       {hint ? <p className="mt-1.5 text-[11px] text-slate-400">{hint}</p> : null}
     </label>
   )
+}
+
+function readImageFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file?.type?.startsWith('image/')) {
+      reject(new Error('Please upload an image for the thumbnail.'))
+      return
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      reject(new Error('Thumbnail must be under 4MB.'))
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error('Could not read thumbnail image.'))
+    }
+    reader.onerror = () => reject(new Error('Could not read thumbnail image.'))
+    reader.readAsDataURL(file)
+  })
 }
 
 function readVideoFile(file) {
@@ -49,7 +69,6 @@ function readVideoFile(file) {
         return
       }
 
-      // Capture a poster frame near 1s
       video.currentTime = Math.min(1, durationSec / 2)
     }
 
@@ -60,12 +79,12 @@ function readVideoFile(file) {
         canvas.height = video.videoHeight || 1280
         const ctx = canvas.getContext('2d')
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-        const poster = canvas.toDataURL('image/jpeg', 0.82)
+        const autoThumbnail = canvas.toDataURL('image/jpeg', 0.82)
         const reader = new FileReader()
         reader.onload = () => {
           resolve({
             video: typeof reader.result === 'string' ? reader.result : objectUrl,
-            poster,
+            autoThumbnail,
             durationSec: Number(video.duration) || 0,
             objectUrl,
           })
@@ -89,10 +108,11 @@ function readVideoFile(file) {
 
 export default function AgencyReelForm() {
   const navigate = useNavigate()
-  const { agencyId } = useOutletContext()
-  const inputRef = useRef(null)
+  const videoInputRef = useRef(null)
+  const thumbInputRef = useRef(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [thumbnailManual, setThumbnailManual] = useState(false)
   const [form, setForm] = useState({
     title: '',
     city: '',
@@ -101,7 +121,7 @@ export default function AgencyReelForm() {
     purpose: 'Sale',
     caption: '',
     video: '',
-    poster: '',
+    thumbnail: '',
     durationSec: 0,
   })
 
@@ -119,34 +139,92 @@ export default function AgencyReelForm() {
       setForm((prev) => ({
         ...prev,
         video: result.video,
-        poster: result.poster,
         durationSec: result.durationSec,
+        thumbnail: thumbnailManual && prev.thumbnail ? prev.thumbnail : result.autoThumbnail,
       }))
+      if (!thumbnailManual) setThumbnailManual(false)
     } catch (err) {
       setError(err.message || 'Invalid video.')
-      setForm((prev) => ({ ...prev, video: '', poster: '', durationSec: 0 }))
+      setForm((prev) => ({
+        ...prev,
+        video: '',
+        durationSec: 0,
+        thumbnail: thumbnailManual ? prev.thumbnail : '',
+      }))
+    }
+  }
+
+  async function onPickThumbnail(fileList) {
+    const file = fileList?.[0]
+    if (!file) return
+    setError('')
+    try {
+      const dataUrl = await readImageFile(file)
+      setThumbnailManual(true)
+      set('thumbnail', dataUrl)
+    } catch (err) {
+      setError(err.message || 'Invalid thumbnail.')
     }
   }
 
   function clearVideo() {
-    setForm((prev) => ({ ...prev, video: '', poster: '', durationSec: 0 }))
-    if (inputRef.current) inputRef.current.value = ''
+    setForm((prev) => ({
+      ...prev,
+      video: '',
+      durationSec: 0,
+      thumbnail: thumbnailManual ? prev.thumbnail : '',
+    }))
+    if (videoInputRef.current) videoInputRef.current.value = ''
   }
 
-  function handleSubmit(event) {
+  function clearThumbnail() {
+    setThumbnailManual(false)
+    set('thumbnail', '')
+    if (thumbInputRef.current) thumbInputRef.current.value = ''
+  }
+
+  async function handleSubmit(event) {
     event.preventDefault()
     if (!form.video) {
       setError('Please upload a reel video.')
+      return
+    }
+    if (!form.thumbnail) {
+      setError('Please upload a thumbnail image.')
       return
     }
     if (form.durationSec < REEL_MIN_SECONDS || form.durationSec > REEL_MAX_SECONDS) {
       setError(`Video must be between ${REEL_MIN_SECONDS} and ${REEL_MAX_SECONDS} seconds.`)
       return
     }
+    if (form.video.length > 12_000_000) {
+      setError('Video is too large. Use a shorter or more compressed clip (under ~10MB).')
+      return
+    }
 
     setSaving(true)
-    createAgencyReel(agencyId, form)
-    navigate('/agency/reels', { replace: true })
+    setError('')
+    try {
+      await webApi('/reels', {
+        method: 'POST',
+        auth: true,
+        body: JSON.stringify({
+          title: form.title.trim(),
+          city: form.city,
+          area: form.area.trim(),
+          projectType: form.projectType,
+          purpose: form.purpose,
+          caption: form.caption.trim().slice(0, 100),
+          video: form.video,
+          thumbnail: form.thumbnail,
+          durationSec: Math.round(form.durationSec),
+        }),
+      })
+      navigate('/agency/reels', { replace: true })
+    } catch (err) {
+      setError(err?.message || 'Could not publish reel.')
+      setSaving(false)
+    }
   }
 
   return (
@@ -178,7 +256,7 @@ export default function AgencyReelForm() {
             <div className="relative mt-2 overflow-hidden rounded-2xl border border-slate-200 bg-black">
               <video
                 src={form.video}
-                poster={form.poster}
+                poster={form.thumbnail}
                 controls
                 muted
                 playsInline
@@ -204,12 +282,65 @@ export default function AgencyReelForm() {
                 MP4 / MOV · {REEL_MIN_SECONDS}s minimum · {REEL_MAX_SECONDS}s max
               </span>
               <input
-                ref={inputRef}
+                ref={videoInputRef}
                 type="file"
                 accept="video/*"
                 className="hidden"
                 onChange={(e) => {
                   onPickVideo(e.target.files)
+                  e.target.value = ''
+                }}
+              />
+            </label>
+          )}
+        </div>
+
+        <div>
+          <p className="text-[11px] font-bold tracking-wide text-slate-500 uppercase">Thumbnail</p>
+          <p className="mt-1 text-[11px] text-slate-400">
+            Shown on My reels listing. Upload an image, or leave the auto frame from the video.
+          </p>
+          {form.thumbnail ? (
+            <div className="relative mt-2 inline-block overflow-hidden rounded-2xl border border-slate-200 bg-brand-soft">
+              <img
+                src={form.thumbnail}
+                alt="Reel thumbnail"
+                className="h-48 w-36 object-cover sm:h-56 sm:w-40"
+              />
+              <button
+                type="button"
+                onClick={clearThumbnail}
+                className="absolute top-2 right-2 grid h-8 w-8 place-items-center rounded-lg bg-white/95 text-rose-600 shadow"
+                aria-label="Remove thumbnail"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+              <label className="absolute inset-x-0 bottom-0 cursor-pointer bg-slate-900/75 px-3 py-2 text-center text-[11px] font-bold text-white hover:bg-slate-900/90">
+                Change image
+                <input
+                  ref={thumbInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    onPickThumbnail(e.target.files)
+                    e.target.value = ''
+                  }}
+                />
+              </label>
+            </div>
+          ) : (
+            <label className="mt-2 flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-brand/30 bg-brand-soft/40 px-4 py-10 text-brand transition hover:bg-brand-soft">
+              <ImagePlus className="h-7 w-7" />
+              <span className="text-sm font-bold">Upload thumbnail</span>
+              <span className="text-xs font-semibold text-brand/70">JPG / PNG · max 4MB</span>
+              <input
+                ref={thumbInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  onPickThumbnail(e.target.files)
                   e.target.value = ''
                 }}
               />

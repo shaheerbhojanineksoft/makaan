@@ -25,7 +25,7 @@ import {
 const NAV = [
   { to: '/agency', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/agency/profile', label: 'Agency Profile', icon: Building2 },
-  { to: '/agency/listings', label: 'My Listings', icon: Home },
+  { to: '/agency/listings', label: 'My Properties', icon: Home },
   { to: '/agency/recommendations', label: 'Recommendations', icon: Sparkles },
   { to: '/agency/reels', label: 'Reels', icon: Clapperboard },
   { to: '/agency/deals', label: 'Deals history', icon: Wallet },

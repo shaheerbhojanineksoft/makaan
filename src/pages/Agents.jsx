@@ -14,16 +14,13 @@ import {
 
 import Badge from '../components/ui/Badge'
 import FavoriteButton from '../components/FavoriteButton'
+import { CITIES } from '../data/filters'
 import { getMergedAgents, useAgencyStore } from '../utils/agencyStore'
 import { FAVORITE_KINDS } from '../utils/favorites'
 
 const INITIAL_FILTERS = {
   city: '',
   keyword: '',
-}
-
-function citiesFrom(agents) {
-  return [...new Set(agents.map((agent) => agent.city))].sort()
 }
 
 function matchesFilters(agent, filters) {
@@ -265,7 +262,7 @@ function AgentFilters({
 export default function Agents() {
   const agencyVersion = useAgencyStore()
   const agents = useMemo(() => getMergedAgents(), [agencyVersion])
-  const cities = useMemo(() => citiesFrom(agents), [agents])
+  const cities = CITIES
   const [filters, setFilters] = useState(INITIAL_FILTERS)
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
 

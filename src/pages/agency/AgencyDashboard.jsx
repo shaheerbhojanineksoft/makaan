@@ -1,14 +1,17 @@
+import { useEffect, useState } from 'react'
 import { Link, useOutletContext } from 'react-router-dom'
 import {
+  Clapperboard,
   Headphones,
   Home,
+  Inbox,
   Search,
   Sparkles,
   TrendingUp,
+  Wallet,
 } from 'lucide-react'
 
-import { getAgencyListings, useAgencyStore } from '../../utils/agencyStore'
-import { getRecommendationsByAgent } from '../../data/recommendations'
+import { webApi } from '../../utils/api'
 
 const GUIDES = [
   {
@@ -39,16 +42,66 @@ const GUIDES = [
   },
 ]
 
-export default function AgencyDashboard() {
-  useAgencyStore()
-  const { agencyId, profile } = useOutletContext()
-  const listings = getAgencyListings(agencyId)
-  const recommendations = getRecommendationsByAgent(agencyId)
+const STAT_CARDS = [
+  {
+    key: 'activeListings',
+    label: 'Active listings',
+    to: '/agency/listings',
+    icon: Home,
+  },
+  {
+    key: 'recommendations',
+    label: 'Recommendations',
+    to: '/agency/recommendations',
+    icon: Sparkles,
+  },
+  {
+    key: 'reels',
+    label: 'Reels',
+    to: '/agency/reels',
+    icon: Clapperboard,
+  },
+  {
+    key: 'clientQueries',
+    label: 'Client queries',
+    to: '/agency/client-queries',
+    icon: Inbox,
+  },
+  {
+    key: 'deals',
+    label: 'Deals',
+    to: '/agency/deals',
+    icon: Wallet,
+  },
+]
 
-  const stats = [
-    { label: 'Active listings', value: listings.length, icon: Home },
-    { label: 'Recommendations', value: recommendations.length, icon: Sparkles },
-  ]
+export default function AgencyDashboard() {
+  const { profile } = useOutletContext()
+  const [counts, setCounts] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await webApi('/dashboard/counts', { auth: true })
+        if (!cancelled) setCounts(data || null)
+      } catch (err) {
+        if (!cancelled) {
+          setCounts(null)
+          setError(err?.message || 'Could not load dashboard counts.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   return (
     <div className="space-y-8">
@@ -62,18 +115,23 @@ export default function AgencyDashboard() {
         </p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        {stats.map(({ label, value, icon: Icon }) => (
-          <div
-            key={label}
-            className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgb(15_23_42/0.04)]"
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {STAT_CARDS.map(({ key, label, to, icon: Icon }) => (
+          <Link
+            key={key}
+            to={to}
+            className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgb(15_23_42/0.04)] transition hover:-translate-y-0.5 hover:border-brand/20 hover:shadow-md"
           >
             <span className="grid h-9 w-9 place-items-center rounded-xl bg-brand-soft text-brand">
               <Icon className="h-4 w-4" />
             </span>
             <p className="mt-4 text-[11px] font-bold tracking-wide text-slate-400 uppercase">{label}</p>
-            <p className="mt-1 font-display text-2xl font-extrabold text-slate-900">{value}</p>
-          </div>
+            <p className="mt-1 font-display text-2xl font-extrabold text-slate-900">
+              {loading ? '…' : Number(counts?.[key] ?? 0)}
+            </p>
+          </Link>
         ))}
       </div>
 
@@ -144,13 +202,19 @@ export default function AgencyDashboard() {
           <div className="min-w-0">
             <h3 className="font-display text-lg font-extrabold text-slate-900">Need help & support?</h3>
             <p className="mt-2 max-w-3xl text-sm leading-relaxed text-slate-600">
-              Our Makaan help & support team usually replies within <span className="font-bold text-slate-800">2–4 working hours</span> during business days (9 AM – 6 PM). For urgent listing or account issues we aim to respond even faster.
+              Our Makaan help & support team usually replies within{' '}
+              <span className="font-bold text-slate-800">2–4 working hours</span> during business days
+              (9 AM – 6 PM). For urgent listing or account issues we aim to respond even faster.
             </p>
             <p className="mt-2.5 max-w-3xl text-sm leading-relaxed text-slate-600">
-              We treat every agency request as a first priority — profile corrections, stuck drafts, publishing problems, or anything that affects how clients see your brand. Our goal is to resolve your issue in the first contact whenever possible, with clear follow-ups until it’s fully fixed.
+              We treat every agency request as a first priority — profile corrections, stuck drafts,
+              publishing problems, or anything that affects how clients see your brand. Our goal is to
+              resolve your issue in the first contact whenever possible, with clear follow-ups until
+              it’s fully fixed.
             </p>
             <p className="mt-2.5 max-w-3xl text-sm leading-relaxed text-slate-600">
-              When you reach out, share your agency name and listing or recommendation ID so we can look up the case quickly and get you back to helping clients without delay.
+              When you reach out, share your agency name and listing or recommendation ID so we can
+              look up the case quickly and get you back to helping clients without delay.
             </p>
           </div>
         </div>

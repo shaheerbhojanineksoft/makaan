@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Lightbulb,
   MapPin,
@@ -9,18 +9,15 @@ import {
 } from 'lucide-react'
 
 import RecommendationCard from '../components/RecommendationCard'
-import {
-  RECOMMENDATION_CATEGORIES,
-  getPublishedRecommendations,
-  hydrateRecommendation,
-} from '../data/recommendations'
+import { CITIES } from '../data/filters'
+import { RECOMMENDATION_CATEGORIES } from '../data/recommendations'
+import { webApi } from '../utils/api'
 
 const TABS = ['All Recommendations', ...RECOMMENDATION_CATEGORIES]
 
 const INITIAL_FILTERS = {
   keyword: '',
   city: '',
-  area: '',
   category: '',
 }
 
@@ -62,58 +59,69 @@ function SelectInput({ value, onChange, options, placeholder, icon: Icon }) {
 
 /**
  * Public “What Our Agents Recommend” listing — `/agents-recommend`.
+ * Data: GET /recommendations/discover (published only; default = all).
  */
 export default function AgentRecommendations() {
   const [tab, setTab] = useState('All Recommendations')
   const [filters, setFilters] = useState(INITIAL_FILTERS)
+  const [keywordInput, setKeywordInput] = useState('')
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [items, setItems] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  const published = useMemo(
-    () => getPublishedRecommendations().map(hydrateRecommendation),
-    [],
-  )
+  const cities = CITIES
 
-  const cities = useMemo(
-    () => [...new Set(published.map((item) => item.city))].sort(),
-    [published],
-  )
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setFilters((current) =>
+        current.keyword === keywordInput ? current : { ...current, keyword: keywordInput },
+      )
+    }, 320)
+    return () => clearTimeout(timer)
+  }, [keywordInput])
 
-  const areas = useMemo(() => {
-    const source = filters.city
-      ? published.filter((item) => item.city === filters.city)
-      : published
-    return [...new Set(source.map((item) => item.location))].sort()
-  }, [published, filters.city])
+  useEffect(() => {
+    let cancelled = false
 
-  const filtered = useMemo(() => {
-    return published.filter((item) => {
-      if (tab !== 'All Recommendations' && item.category !== tab) return false
+    ;(async () => {
+      setLoading(true)
+      setError('')
 
-      const keyword = filters.keyword.trim().toLowerCase()
-      if (keyword) {
-        const haystack = [
-          item.title,
-          item.description,
-          item.city,
-          item.location,
-          item.agent?.name,
-          item.agent?.agency,
-          item.relatedProject?.name,
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase()
-        if (!haystack.includes(keyword)) return false
+      try {
+        const params = new URLSearchParams()
+        const category =
+          tab !== 'All Recommendations' ? tab : String(filters.category || '').trim()
+        if (category) params.set('category', category)
+        if (filters.city) params.set('city', filters.city)
+        if (filters.keyword.trim()) params.set('q', filters.keyword.trim())
+
+        const qs = params.toString()
+        const data = await webApi(`/recommendations/discover${qs ? `?${qs}` : ''}`)
+
+        if (cancelled) return
+        setItems(Array.isArray(data?.items) ? data.items : [])
+      } catch (err) {
+        if (cancelled) return
+        setItems([])
+        setError(err?.message || 'Could not load recommendations.')
+      } finally {
+        if (!cancelled) setLoading(false)
       }
+    })()
 
-      if (filters.city && item.city !== filters.city) return false
-      if (filters.area && item.location !== filters.area) return false
-      if (filters.category && item.category !== filters.category) return false
-      return true
-    })
-  }, [published, tab, filters])
+    return () => {
+      cancelled = true
+    }
+  }, [tab, filters])
 
-  const clearAll = () => setFilters(INITIAL_FILTERS)
+  const clearAll = () => {
+    setTab('All Recommendations')
+    setKeywordInput('')
+    setFilters(INITIAL_FILTERS)
+  }
+
+  const showingCount = useMemo(() => items.length, [items])
 
   const filterPanel = (
     <>
@@ -139,25 +147,19 @@ export default function AgentRecommendations() {
           <SelectInput
             icon={MapPin}
             value={filters.city}
-            onChange={(city) => setFilters({ ...filters, city, area: '' })}
+            onChange={(city) => setFilters({ ...filters, city })}
             options={cities}
             placeholder="All cities"
-          />
-        </FilterField>
-
-        <FilterField label="Area / Location">
-          <SelectInput
-            value={filters.area}
-            onChange={(area) => setFilters({ ...filters, area })}
-            options={areas}
-            placeholder="All areas"
           />
         </FilterField>
 
         <FilterField label="Category">
           <SelectInput
             value={filters.category}
-            onChange={(category) => setFilters({ ...filters, category })}
+            onChange={(category) => {
+              setTab('All Recommendations')
+              setFilters({ ...filters, category })
+            }}
             options={RECOMMENDATION_CATEGORIES}
             placeholder="All categories"
           />
@@ -165,7 +167,7 @@ export default function AgentRecommendations() {
       </div>
 
       <p className="mt-6 border-t border-slate-100 pt-4 text-xs font-semibold text-slate-500">
-        Showing <span className="font-bold text-brand">{filtered.length}</span> insights
+        Showing <span className="font-bold text-brand">{showingCount}</span> insights
       </p>
     </>
   )
@@ -199,7 +201,12 @@ export default function AgentRecommendations() {
             <button
               key={item}
               type="button"
-              onClick={() => setTab(item)}
+              onClick={() => {
+                setTab(item)
+                if (item !== 'All Recommendations') {
+                  setFilters((current) => ({ ...current, category: '' }))
+                }
+              }}
               className={`shrink-0 rounded-full px-4 py-2 text-xs font-bold transition sm:text-sm ${
                 tab === item
                   ? 'bg-brand text-white shadow-md shadow-brand/20'
@@ -219,8 +226,8 @@ export default function AgentRecommendations() {
             />
             <input
               type="search"
-              value={filters.keyword}
-              onChange={(e) => setFilters({ ...filters, keyword: e.target.value })}
+              value={keywordInput}
+              onChange={(e) => setKeywordInput(e.target.value)}
               placeholder="Search insights, cities or agencies…"
               className="w-full rounded-xl border border-slate-200 bg-white py-3 pr-3 pl-10 text-sm font-semibold text-slate-700 outline-none transition placeholder:font-medium placeholder:text-slate-400 focus:border-brand/40 focus:ring-2 focus:ring-brand/15"
             />
@@ -241,10 +248,18 @@ export default function AgentRecommendations() {
           </aside>
 
           <div className="min-w-0 flex-1">
-            {filtered.length > 0 ? (
+            {loading ? (
+              <p className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/80 px-6 py-16 text-center text-sm font-semibold text-slate-500">
+                Loading recommendations…
+              </p>
+            ) : error ? (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 px-6 py-12 text-center">
+                <p className="text-sm font-semibold text-rose-700">{error}</p>
+              </div>
+            ) : items.length > 0 ? (
               <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-3">
-                {filtered.map((item) => (
-                  <RecommendationCard key={item.id} recommendation={item} />
+                {items.map((item) => (
+                  <RecommendationCard key={item.id || item._id} recommendation={item} />
                 ))}
               </div>
             ) : (

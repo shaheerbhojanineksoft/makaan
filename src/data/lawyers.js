@@ -2,6 +2,8 @@
  * Trusted property lawyers listed on `/trusted-lawyers`.
  */
 
+import { CITIES } from './filters'
+
 export const LAWYERS = [
   {
     id: 'law-001',
@@ -86,7 +88,7 @@ export const LAWYERS = [
 ]
 
 export function getLawyerCities() {
-  return [...new Set(LAWYERS.map((lawyer) => lawyer.city))].sort()
+  return CITIES
 }
 
 export function getLawyersByCity(city) {

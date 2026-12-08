@@ -1,9 +1,7 @@
-import { Link, useOutletContext } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import {
-  Ban,
   Bath,
   BedDouble,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -16,16 +14,35 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
+import { webApi } from '../../utils/api'
 import {
-  deleteAgencyListing,
   formatSizeLabel,
-  getAgencyListings,
   getListingImages,
   propertyTypeLabel,
-  setAgencyListingDisabled,
-  useAgencyStore,
 } from '../../utils/agencyStore'
 import { formatPKR } from '../../utils/format'
+
+function normalizeListing(item) {
+  if (!item) return null
+  const id = item._id || item.id
+  const kind =
+    item.kind === 'plot' || String(item.propertyType || '').toLowerCase() === 'plot'
+      ? 'plot'
+      : item.kind === 'constructed_property'
+        ? 'property'
+        : item.kind || 'property'
+  return {
+    ...item,
+    id,
+    _id: id,
+    kind,
+    disabled:
+      item.disabled === true ||
+      item.status === false ||
+      item.status === 'disabled',
+    image: item.image || item.images?.[0] || '',
+  }
+}
 
 function DetailItem({ label, value }) {
   if (value == null || value === '') return null
@@ -306,34 +323,55 @@ function ListingDetailModal({ listing, onClose }) {
 }
 
 export default function AgencyListings() {
-  useAgencyStore()
-  const { agencyId } = useOutletContext()
-  const [tick, setTick] = useState(0)
+  const [listings, setListings] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [selected, setSelected] = useState(null)
-  const listings = getAgencyListings(agencyId)
-  void tick
+  const [deletingId, setDeletingId] = useState('')
 
-  function refresh() {
-    setTick((value) => value + 1)
-  }
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await webApi('/properties', { auth: true })
+        if (!cancelled) {
+          setListings(
+            (Array.isArray(data) ? data : []).map(normalizeListing).filter(Boolean),
+          )
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setListings([])
+          setError(err?.message || 'Could not load properties.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
-  function onDelete(id) {
-    if (!window.confirm('Delete this listing?')) return
-    deleteAgencyListing(agencyId, id)
-    if (selected?.id === id) setSelected(null)
-    refresh()
-  }
+  async function onDelete(item) {
+    if (!item?.id || deletingId) return
+    if (!window.confirm('Delete this listing? This cannot be undone.')) return
 
-  function onToggleDisabled(item) {
-    const nextDisabled = !item.disabled
-    const message = nextDisabled
-      ? 'Disable this listing temporarily? It will hide from the public site.'
-      : 'Enable this listing again on the public site?'
-    if (!window.confirm(message)) return
-    setAgencyListingDisabled(agencyId, item.id, nextDisabled)
-    refresh()
-    if (selected?.id === item.id) {
-      setSelected({ ...item, disabled: nextDisabled })
+    setDeletingId(item.id)
+    setError('')
+    try {
+      await webApi(`/properties/${item.id}`, {
+        method: 'DELETE',
+        auth: true,
+      })
+      setListings((list) => list.filter((row) => row.id !== item.id))
+      if (selected?.id === item.id) setSelected(null)
+    } catch (err) {
+      setError(err?.message || 'Could not delete listing.')
+    } finally {
+      setDeletingId('')
     }
   }
 
@@ -343,7 +381,7 @@ export default function AgencyListings() {
         <div>
           <p className="text-[11px] font-extrabold tracking-[0.16em] text-brand uppercase">Inventory</p>
           <h1 className="mt-2 font-display text-2xl font-extrabold text-slate-900 sm:text-3xl">
-            My listings
+            My properties
           </h1>
           <p className="mt-2 text-sm text-slate-500">
             Create and update houses, villas, apartments, plots and more.
@@ -358,9 +396,15 @@ export default function AgencyListings() {
         </Link>
       </div>
 
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
+
       {/* Mobile cards */}
       <div className="space-y-3 md:hidden">
-        {listings.length === 0 ? (
+        {loading ? (
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">
+            Loading properties…
+          </div>
+        ) : listings.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">
             No listings yet.
           </div>
@@ -400,7 +444,7 @@ export default function AgencyListings() {
                     <p className="mt-1 font-bold text-brand">{formatPKR(item.price)}</p>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2 border-t border-slate-100 p-3">
+                <div className="grid grid-cols-3 gap-2 border-t border-slate-100 p-3">
                   <button
                     type="button"
                     onClick={() => setSelected(item)}
@@ -418,32 +462,12 @@ export default function AgencyListings() {
                   </Link>
                   <button
                     type="button"
-                    onClick={() => onToggleDisabled(item)}
-                    className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-bold ${
-                      isDisabled
-                        ? 'border-brand/20 text-brand hover:bg-brand-soft'
-                        : 'border-amber-200 text-amber-700 hover:bg-amber-50'
-                    }`}
-                  >
-                    {isDisabled ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Enable
-                      </>
-                    ) : (
-                      <>
-                        <Ban className="h-3.5 w-3.5" />
-                        Disable
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDelete(item.id)}
-                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                    disabled={deletingId === item.id}
+                    onClick={() => onDelete(item)}
+                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Delete
+                    {deletingId === item.id ? '…' : 'Delete'}
                   </button>
                 </div>
               </article>
@@ -468,100 +492,87 @@ export default function AgencyListings() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {listings.map((item) => {
-                const isDisabled = Boolean(item.disabled)
-                const kind = item.kind === 'plot' ? 'Plot' : 'Property'
-                const typeLabel = propertyTypeLabel(item.propertyType) || item.propertyType || '—'
-                return (
-                  <tr
-                    key={item.id}
-                    className={`hover:bg-slate-50/80 ${isDisabled ? 'bg-slate-50/60 opacity-80' : ''}`}
-                  >
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-3">
-                        <img
-                          src={item.image || item.images?.[0]}
-                          alt=""
-                          className={`h-16 w-[4.75rem] rounded-lg object-cover ${isDisabled ? 'grayscale' : ''}`}
-                        />
-                        <div className="min-w-0">
-                          <p className="truncate font-bold text-slate-900">{item.title}</p>
-                          <p className="truncate text-xs text-slate-500">{item.location}</p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 font-semibold text-slate-700">{kind}</td>
-                    <td className="px-4 py-3 text-slate-600">{typeLabel}</td>
-                    <td className="px-4 py-3 text-slate-600">{item.city}</td>
-                    <td className="px-4 py-3 font-bold text-brand">{formatPKR(item.price)}</td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-extrabold ${
-                          isDisabled
-                            ? 'bg-slate-200 text-slate-600'
-                            : 'bg-brand-soft text-brand'
-                        }`}
-                      >
-                        {isDisabled ? 'Disabled' : 'Active'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setSelected(item)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          View
-                        </button>
-                        <Link
-                          to={`/agency/listings/${item.id}/edit`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Edit
-                        </Link>
-                        <button
-                          type="button"
-                          onClick={() => onToggleDisabled(item)}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
-                            isDisabled
-                              ? 'border-brand/20 text-brand hover:bg-brand-soft'
-                              : 'border-amber-200 text-amber-700 hover:bg-amber-50'
-                          }`}
-                        >
-                          {isDisabled ? (
-                            <>
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              Enable
-                            </>
-                          ) : (
-                            <>
-                              <Ban className="h-3.5 w-3.5" />
-                              Disable
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDelete(item.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Delete
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-              {listings.length === 0 && (
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                    Loading properties…
+                  </td>
+                </tr>
+              ) : listings.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
                     No listings yet.
                   </td>
                 </tr>
+              ) : (
+                listings.map((item) => {
+                  const isDisabled = Boolean(item.disabled)
+                  const kind = item.kind === 'plot' ? 'Plot' : 'Property'
+                  const typeLabel = propertyTypeLabel(item.propertyType) || item.propertyType || '—'
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`hover:bg-slate-50/80 ${isDisabled ? 'bg-slate-50/60 opacity-80' : ''}`}
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={item.image || item.images?.[0]}
+                            alt=""
+                            className={`h-16 w-[4.75rem] rounded-lg object-cover ${isDisabled ? 'grayscale' : ''}`}
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-slate-900">{item.title}</p>
+                            <p className="truncate text-xs text-slate-500">{item.location}</p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-slate-700">{kind}</td>
+                      <td className="px-4 py-3 text-slate-600">{typeLabel}</td>
+                      <td className="px-4 py-3 text-slate-600">{item.city}</td>
+                      <td className="px-4 py-3 font-bold text-brand">{formatPKR(item.price)}</td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-extrabold ${
+                            isDisabled
+                              ? 'bg-slate-200 text-slate-600'
+                              : 'bg-brand-soft text-brand'
+                          }`}
+                        >
+                          {isDisabled ? 'Disabled' : 'Active'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelected(item)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            View
+                          </button>
+                          <Link
+                            to={`/agency/listings/${item.id}/edit`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            Edit
+                          </Link>
+                          <button
+                            type="button"
+                            disabled={deletingId === item.id}
+                            onClick={() => onDelete(item)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {deletingId === item.id ? '…' : 'Delete'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>

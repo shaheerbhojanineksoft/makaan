@@ -1,9 +1,9 @@
 /**
- * Rule-based natural-language → search filters.
- * Ready to swap for an LLM /api/search/intent call later without changing callers.
+ * Rule-based natural-language → same search payload as Filters tab.
+ * Ask Makan → parse → POST /properties/search (buy|rent + city/area/type/budget[/beds|/baths]).
  */
 
-import { CITIES, PRICE, PROJECT_TYPES, PROPERTY_TYPES } from '../data/filters'
+import { CITIES, PRICE, PROPERTY_TYPES } from '../data/filters'
 
 const LAKH = 100_000
 const CRORE = 10_000_000
@@ -15,62 +15,64 @@ const PURPOSE_PATTERNS = [
       /\b(rent|rental|lease|kiraya|kiraye|کرایہ|for\s+rent|to\s+rent|monthly)\b/i,
   },
   {
-    purpose: 'booking',
-    pattern:
-      /\b(booking|book|advance\s+booking|installment|under\s+construction|project|overseas\s+block)\b/i,
-  },
-  {
     purpose: 'buy',
-    pattern: /\b(buy|purchase|sale|sell|own|investment|for\s+sale|to\s+buy|kharid)\b/i,
+    pattern:
+      /\b(buy|purchase|sale|sell|own|investment|for\s+sale|to\s+buy|kharid|booking|book)\b/i,
   },
 ]
 
+/** Canonical UI types — must match HeroSearch PROPERTY_TYPES / search API. */
 const TYPE_ALIASES = [
-  { type: 'Flat / Apartment', pattern: /\b(flat|apartment|appart?ment|appartment|studio)\b/i },
-  { type: 'House', pattern: /\b(house|home|villa|bangla|bungalow|makan|makaan)\b/i },
-  { type: 'Farm House', pattern: /\b(farm\s*house|farmhouse)\b/i },
-  { type: 'Residential Plot', pattern: /\b(residential\s+plot|plot\s+residential)\b/i },
-  { type: 'Commercial Plot', pattern: /\b(commercial\s+plot|plot\s+commercial)\b/i },
+  { type: 'Studio Apartment', pattern: /\b(studio\s+apartment|studio\s+flat|studio)\b/i },
+  { type: 'Penthouse', pattern: /\bpenthouse\b/i },
+  { type: 'Duplex', pattern: /\bduplex\b/i },
+  { type: 'Farmhouse', pattern: /\b(farm\s*house|farmhouse)\b/i },
+  { type: 'Apartment', pattern: /\b(flat|apartment|appart?ment|appartment)\b/i },
+  {
+    type: 'Bungalow',
+    pattern: /\b(house|home|villa|bangla|bungalow|ghar|makan|makaan)\b/i,
+  },
   { type: 'Shop', pattern: /\b(shop|store|dukaan)\b/i },
   { type: 'Office', pattern: /\b(office|workspace)\b/i },
+  { type: 'Portion', pattern: /\bportion\b/i },
   { type: 'Building', pattern: /\b(building|plaza)\b/i },
   {
-    type: 'Residential Project',
-    pattern: /\b(residential\s+project|housing\s+project|housing\s+society)\b/i,
+    type: 'Plot',
+    pattern:
+      /\b(residential\s+plot|commercial\s+plot|plot\s+residential|plot\s+commercial|plots?|zameen|land)\b/i,
   },
-  { type: 'Commercial Project', pattern: /\b(commercial\s+project)\b/i },
-  { type: 'Mixed-Use Project', pattern: /\b(mixed[\s-]?use)\b/i },
-  { type: 'Farmhouse Project', pattern: /\b(farmhouse\s+project)\b/i },
-  { type: 'Overseas Block', pattern: /\b(overseas\s+block|overseas)\b/i },
 ]
 
-/** Loose area / society tokens kept as free-text keyword when detected. */
+/** Known area / society tokens — matched as the area value (substring search on location). */
 const AREA_HINTS = [
-  'dha',
-  'bahria',
+  'north nazimabad',
+  'model town',
+  'sohrab goth',
+  'bahria town',
+  'free zone',
+  'crescent bay',
+  'gulshan',
   'gulberg',
   'clifton',
   'defence',
-  'model town',
+  'bahria',
   'johar',
-  'gulshan',
-  'north nazimabad',
-  'f-6',
-  'f-7',
-  'f-8',
-  'f-10',
+  'emaar',
+  'dha',
   'f-11',
+  'f-10',
+  'f-8',
+  'f-7',
+  'f-6',
   'g-11',
   'i-8',
-  'phase',
-  'sector',
-  'enclave',
-  'town',
-  'scheme',
-  'free zone',
-  'crescent bay',
-  'emaar',
 ]
+
+const FILLER_WORDS =
+  /\b(?:mein|main|mai|me|mn|m|in|for|the|a|an|of|and|or|with|near|paas|ke|ki|ka|ko|se|pe|par|per|ho|hai|hain|he|tha|thi|ye|yeh|woh|wo|bhi|to|toh|aur|ya|jo|kya|kyu|kyun|ab|phir|phr|bas|sirf|wala|wali|wale|ilaqe|ilaqa|area|ander|under|below|upto|within|tak|mil|mile|jaye|jayega|jayein|agar|please|chahiye|chaiye|mujhe|mujh|chahye|dikhao|dikha|do|koi|acha|achha|best|nice|good|project|booking|budget|max|around|about)\b/gi
+
+const MONEY_CHUNK =
+  /\b(?:under|below|upto|up\s+to|max|budget|within|se\s+kam|tak|ke)?\s*[\d.,]+\s*(?:crore|cr|lac|lakh|lacs|lakhs|k)?(?:\s*(?:ke|ki|ka))?(?:\s*(?:ander|under|tak|below))?\b/gi
 
 function detectPurpose(text) {
   for (const { purpose, pattern } of PURPOSE_PATTERNS) {
@@ -84,13 +86,11 @@ function detectCity(text) {
   return CITIES.find((city) => lower.includes(city.toLowerCase())) ?? ''
 }
 
-function detectPropertyType(text, purpose) {
-  const pool = purpose === 'booking' ? PROJECT_TYPES : PROPERTY_TYPES
+function detectPropertyType(text) {
   for (const { type, pattern } of TYPE_ALIASES) {
-    if (!pool.includes(type)) continue
+    if (!PROPERTY_TYPES.includes(type)) continue
     if (pattern.test(text)) return type
   }
-  if (/\bplots?\b/i.test(text) && purpose !== 'booking') return 'Residential Plot'
   return ''
 }
 
@@ -103,29 +103,32 @@ function detectBeds(text) {
   return Number.isFinite(beds) && beds > 0 ? beds : null
 }
 
+function detectBaths(text) {
+  const match = text.match(/\b(\d+)\s*(?:bath(?:room)?s?)\b/i)
+  if (!match) return null
+  const baths = Number(match[1])
+  return Number.isFinite(baths) && baths > 0 ? baths : null
+}
+
 /**
- * Parses amounts like "2 crore", "85 lac", "1.5 cr", "150000", "under 50k".
+ * Parses amounts like "2 crore", "85 lac", "10 cr ke ander", "1.5 cr", "under 50k".
  */
-function detectMaxPrice(text, purpose) {
+function detectBudget(text, purpose) {
   const lower = text.toLowerCase()
 
-  const crore = lower.match(
-    /(?:under|below|upto|up\s+to|max|budget|within|se\s+kam|tak)?\s*([\d.]+)\s*(crore|cr)\b/,
-  )
+  const crore = lower.match(/([\d.]+)\s*(crore|cr)\b/)
   if (crore) return Math.round(Number(crore[1]) * CRORE)
 
-  const lac = lower.match(
-    /(?:under|below|upto|up\s+to|max|budget|within|se\s+kam|tak)?\s*([\d.]+)\s*(lac|lakh|lacs|lakhs)\b/,
-  )
+  const lac = lower.match(/([\d.]+)\s*(lac|lakh|lacs|lakhs)\b/)
   if (lac) return Math.round(Number(lac[1]) * LAKH)
 
   const thousand = lower.match(
-    /(?:under|below|upto|up\s+to|max|budget|within)?\s*([\d.]+)\s*k\b/,
+    /(?:under|below|upto|up\s+to|max|budget|within|ander)\s*([\d.]+)\s*k\b/,
   )
   if (thousand) return Math.round(Number(thousand[1]) * 1_000)
 
   const raw = lower.match(
-    /(?:under|below|upto|up\s+to|max|budget|within)\s*([\d,]+)\b/,
+    /(?:under|below|upto|up\s+to|max|budget|within|ander)\s*([\d,]+)\b/,
   )
   if (raw) {
     const amount = Number(raw[1].replace(/,/g, ''))
@@ -135,30 +138,56 @@ function detectMaxPrice(text, purpose) {
   return PRICE[purpose]?.defaultValue ?? PRICE.buy.defaultValue
 }
 
-function detectKeyword(text, city, propertyType) {
+/**
+ * Prefer a clean known area token (e.g. "clifton") so location regex can match
+ * "Clifton Block 2". Optionally keep "clifton block 2" when typed that way.
+ */
+function detectArea(text, city, propertyType) {
   let leftover = text
 
   if (city) leftover = leftover.replace(new RegExp(city, 'ig'), ' ')
   for (const { pattern } of PURPOSE_PATTERNS) leftover = leftover.replace(pattern, ' ')
   for (const { pattern } of TYPE_ALIASES) leftover = leftover.replace(pattern, ' ')
+
   leftover = leftover
-    .replace(/\b\d+\s*(?:bed(?:room)?s?|br|bhk)\b/gi, ' ')
-    .replace(/\b(?:under|below|upto|up\s+to|max|budget|within|se\s+kam|tak)\s*[\d.,]+\s*(?:crore|cr|lac|lakh|lacs|lakhs|k)?\b/gi, ' ')
-    .replace(/\b(?:mein|main|in|for|the|a|an|of|and|or|with|near|paas|ke|ki|ka)\b/gi, ' ')
+    .replace(/\b\d+\s*(?:bed(?:room)?s?|br|bhk|bath(?:room)?s?)\b/gi, ' ')
+    .replace(MONEY_CHUNK, ' ')
+    .replace(FILLER_WORDS, ' ')
     .replace(/[^\w\s-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 
   const lower = leftover.toLowerCase()
-  const hinted = AREA_HINTS.find((hint) => lower.includes(hint))
-  if (hinted) {
-    const start = lower.indexOf(hinted)
-    const slice = leftover.slice(Math.max(0, start - 2), start + hinted.length + 12).trim()
-    return slice.replace(/\s+/g, ' ').slice(0, 40)
+
+  for (const hint of AREA_HINTS) {
+    if (!lower.includes(hint)) continue
+
+    const structured = lower.match(
+      new RegExp(
+        `\\b${hint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s+block\\s*\\d+)?(?:\\s+phase\\s*\\d+)?`,
+        'i',
+      ),
+    )
+    if (structured?.[0]) {
+      return structured[0].replace(/\s+/g, ' ').trim()
+    }
+    return hint
   }
 
-  if (leftover.length >= 3 && leftover.toLowerCase() !== propertyType.toLowerCase()) {
-    return leftover.slice(0, 48)
+  // Drop lone "block" / "phase" / "sector" / "town" / "scheme" / "enclave" leftovers
+  leftover = leftover
+    .replace(/\b(?:block|phase|sector|town|scheme|enclave)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  const tokens = leftover.split(/\s+/).filter(Boolean)
+  // Free-text area only if it looks like a place name (4+ chars), not crumbs like "mai"/"ho"
+  const meaningful = tokens.filter((token) => token.length >= 4)
+  if (
+    meaningful.length > 0 &&
+    leftover.toLowerCase() !== String(propertyType || '').toLowerCase()
+  ) {
+    return meaningful.join(' ').slice(0, 60)
   }
   return ''
 }
@@ -166,11 +195,14 @@ function detectKeyword(text, city, propertyType) {
 /**
  * @param {string} query
  * @returns {{
- *   purpose: 'buy'|'rent'|'booking',
+ *   purpose: 'buy'|'rent',
  *   city: string,
+ *   area: string,
  *   propertyType: string,
+ *   budget: number,
  *   maxPrice: number,
  *   beds: number|null,
+ *   baths: number|null,
  *   keyword: string,
  *   query: string,
  *   source: 'ask',
@@ -178,28 +210,32 @@ function detectKeyword(text, city, propertyType) {
  */
 export function parseSearchIntent(query) {
   const text = String(query || '').trim()
-  const purpose = detectPurpose(text)
+  const purpose = detectPurpose(text) === 'rent' ? 'rent' : 'buy'
   const city = detectCity(text)
-  const propertyType = detectPropertyType(text, purpose)
-  const maxPrice = detectMaxPrice(text, purpose)
+  const propertyType = detectPropertyType(text)
+  const budget = detectBudget(text, purpose)
   const beds = detectBeds(text)
-  const keyword = detectKeyword(text, city, propertyType)
+  const baths = detectBaths(text)
+  const area = detectArea(text, city, propertyType)
 
   return {
     purpose,
     city,
+    area,
     propertyType,
-    maxPrice,
+    budget,
+    maxPrice: budget,
     beds,
-    keyword,
+    baths,
+    keyword: area,
     query: text,
     source: 'ask',
   }
 }
 
 export const ASK_MAKAN_EXAMPLES = [
+  'ghar acha ho hyderabad mai ho',
   'Lahore mein 3 bed house under 2 crore',
   'Karachi DHA flat for rent under 1 lac',
   'Islamabad residential plot buy',
-  'Bahria Town booking project',
 ]

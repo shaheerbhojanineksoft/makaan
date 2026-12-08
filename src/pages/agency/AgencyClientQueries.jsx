@@ -1,11 +1,25 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useOutletContext } from 'react-router-dom'
+import { useEffect, useState } from 'react'
 import { Eye, Inbox, X } from 'lucide-react'
 
-import {
-  getClientQueries,
-  useClientQueriesStore,
-} from '../../utils/clientQueriesStore'
+import { webApi } from '../../utils/api'
+
+function normalizeQuery(item) {
+  if (!item) return null
+  const id = item._id || item.id
+  if (!id) return null
+  return {
+    ...item,
+    id,
+    name: item.fullName || item.name || '',
+    email: item.emailAddress || item.email || '',
+    phone: item.phoneNumber || item.phone || '',
+    message: item.message || '',
+    bestTimeToCall: item.bestTimeToCall || item.preferredTime || '',
+    createdOn: item.createdOn || item.createdAt || '',
+    agencyInfo: item.agencyInfo || null,
+    propertyInfo: item.propertyInfo || null,
+  }
+}
 
 function DetailItem({ label, value }) {
   return (
@@ -75,8 +89,30 @@ function QueryDetailModal({ query, onClose }) {
             <DetailItem label="Full name" value={query.name} />
             <DetailItem label="Phone number" value={query.phone} />
             <DetailItem label="Email" value={query.email} />
+            <DetailItem label="Best time to call" value={query.bestTimeToCall} />
+            <DetailItem
+              label="Received"
+              value={
+                query.createdOn
+                  ? new Date(query.createdOn).toLocaleString()
+                  : ''
+              }
+            />
           </div>
           <DetailItem label="Message" value={query.message} />
+          {query.propertyInfo ? (
+            <div className="grid gap-4 rounded-xl border border-slate-100 bg-slate-50/80 p-4 sm:grid-cols-2">
+              <DetailItem label="Property title" value={query.propertyInfo.title} />
+              <DetailItem label="Purpose" value={query.propertyInfo.purpose} />
+              <DetailItem label="Property ID" value={query.propertyInfo.id} />
+            </div>
+          ) : null}
+          {query.agencyInfo ? (
+            <div className="grid gap-4 rounded-xl border border-slate-100 bg-slate-50/80 p-4 sm:grid-cols-2">
+              <DetailItem label="Agency" value={query.agencyInfo.name} />
+              <DetailItem label="Owner" value={query.agencyInfo.ownerName} />
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
@@ -84,11 +120,34 @@ function QueryDetailModal({ query, onClose }) {
 }
 
 export default function AgencyClientQueries() {
-  const { agencyId } = useOutletContext()
-  const storeTick = useClientQueriesStore()
   const [selected, setSelected] = useState(null)
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  const rows = useMemo(() => getClientQueries(agencyId), [agencyId, storeTick])
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await webApi('/client-queries', { auth: true })
+        if (!cancelled) {
+          setRows((Array.isArray(data) ? data : []).map(normalizeQuery).filter(Boolean))
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setRows([])
+          setError(err?.message || 'Could not load client queries.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   return (
     <div className="space-y-6">
@@ -102,6 +161,8 @@ export default function AgencyClientQueries() {
         </p>
       </div>
 
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
+
       <section className="rounded-2xl border border-brand/15 bg-gradient-to-br from-brand-soft/80 via-white to-white p-5 sm:p-6">
         <div className="flex items-start gap-3">
           <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-white text-brand shadow-sm">
@@ -110,7 +171,8 @@ export default function AgencyClientQueries() {
           <div className="min-w-0">
             <h2 className="font-display text-xl font-extrabold text-slate-900">Inbox</h2>
             <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              You have <span className="font-bold text-slate-800">{rows.length}</span> client
+              You have{' '}
+              <span className="font-bold text-slate-800">{loading ? '…' : rows.length}</span> client
               {rows.length === 1 ? ' query' : ' queries'}.
             </p>
           </div>
@@ -118,7 +180,11 @@ export default function AgencyClientQueries() {
       </section>
 
       <div className="space-y-3 md:hidden">
-        {rows.length === 0 ? (
+        {loading ? (
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">
+            Loading client queries…
+          </div>
+        ) : rows.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center">
             <p className="font-semibold text-slate-700">No client queries yet</p>
             <p className="mt-1 text-sm text-slate-500">
@@ -165,7 +231,13 @@ export default function AgencyClientQueries() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.length === 0 ? (
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-12 text-center text-sm font-semibold text-slate-500">
+                    Loading client queries…
+                  </td>
+                </tr>
+              ) : rows.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-12 text-center">
                     <p className="font-semibold text-slate-700">No client queries yet</p>

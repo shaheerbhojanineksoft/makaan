@@ -9,17 +9,10 @@ import { freshProperties } from './properties'
 
 export const CITIES = [
   'Karachi',
-  'Lahore',
-  'Islamabad',
-  'Rawalpindi',
-  'Faisalabad',
-  'Multan',
-  'Peshawar',
-  'Quetta',
-  'Gwadar',
   'Hyderabad',
-  'Sialkot',
-  'Bahawalpur',
+  'Islamabad',
+  'Lahore',
+  'Rawalpindi',
 ]
 
 /** Area / society options for a city (from local listing data). */
@@ -32,16 +25,17 @@ export function areasForCity(city = '') {
 }
 
 export const PROPERTY_TYPES = [
-  'House',
-  'Villa',
-  'Flat / Apartment',
-  'Farm House',
   'Bungalow',
+  'Apartment',
+  'Penthouse',
+  'Duplex',
+  'Studio Apartment',
   'Shop',
   'Office',
+  'Portion',
+  'Farmhouse',
   'Building',
-  'Residential Plot',
-  'Commercial Plot',
+  'Plot',
 ]
 
 export const PROJECT_TYPES = [

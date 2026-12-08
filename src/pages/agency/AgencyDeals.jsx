@@ -1,15 +1,24 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useOutletContext } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Eye, PlusCircle, Trash2, Wallet, X } from 'lucide-react'
 
-import {
-  deleteAgencyDeal,
-  getAgencyDeals,
-  getAgencyDealsSummary,
-  getExpenseTotal,
-  useAgencyDealsStore,
-} from '../../utils/agencyDealsStore'
+import { webApi } from '../../utils/api'
 import { formatPKR } from '../../utils/format'
+
+function getExpenseTotal(deal) {
+  if (deal?.expenseTotal != null) return Number(deal.expenseTotal) || 0
+  return (Array.isArray(deal?.expenses) ? deal.expenses : []).reduce(
+    (sum, item) => sum + (Number(item.value) || 0),
+    0,
+  )
+}
+
+function normalizeDeal(item) {
+  if (!item) return null
+  const id = item._id || item.id
+  if (!id) return null
+  return { ...item, id }
+}
 
 function DetailItem({ label, value }) {
   if (value == null || value === '') return null
@@ -21,7 +30,7 @@ function DetailItem({ label, value }) {
   )
 }
 
-function DealDetailModal({ deal, onClose, onDelete }) {
+function DealDetailModal({ deal, onClose, onDelete, deleting }) {
   useEffect(() => {
     const onKey = (event) => {
       if (event.key === 'Escape') onClose()
@@ -121,11 +130,12 @@ function DealDetailModal({ deal, onClose, onDelete }) {
           <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
             <button
               type="button"
+              disabled={deleting}
               onClick={() => onDelete(deal)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 px-4 py-2.5 text-sm font-bold text-rose-600 hover:bg-rose-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 px-4 py-2.5 text-sm font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
             >
               <Trash2 className="h-4 w-4" />
-              Delete
+              {deleting ? '…' : 'Delete'}
             </button>
             <button
               type="button"
@@ -141,24 +151,80 @@ function DealDetailModal({ deal, onClose, onDelete }) {
   )
 }
 
+const EMPTY_SUMMARY = {
+  dealsCount: 0,
+  dealAmountTotal: 0,
+  brokerageTotal: 0,
+  expenseTotal: 0,
+}
+
 export default function AgencyDeals() {
-  useAgencyDealsStore()
-  const { agencyId } = useOutletContext()
-  const [tick, setTick] = useState(0)
+  const [deals, setDeals] = useState([])
+  const [summary, setSummary] = useState(EMPTY_SUMMARY)
   const [selected, setSelected] = useState(null)
-  const deals = useMemo(() => getAgencyDeals(agencyId), [agencyId, tick])
-  const summary = useMemo(() => getAgencyDealsSummary(agencyId), [agencyId, tick])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [deletingId, setDeletingId] = useState('')
 
-  function bump() {
-    setTick((n) => n + 1)
-  }
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await webApi('/deals', { auth: true })
+        if (!cancelled) {
+          const items = Array.isArray(data?.items)
+            ? data.items
+            : Array.isArray(data)
+              ? data
+              : []
+          setDeals(items.map(normalizeDeal).filter(Boolean))
+          setSummary(data?.summary || EMPTY_SUMMARY)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setDeals([])
+          setSummary(EMPTY_SUMMARY)
+          setError(err?.message || 'Could not load deals.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
-  function onDelete(deal) {
-    const label = deal.dealOn || deal.client1Name || deal.dealDate || 'this deal'
-    if (!window.confirm(`Delete deal for “${label}”? This cannot be undone.`)) return
-    deleteAgencyDeal(agencyId, deal.id)
-    if (selected?.id === deal.id) setSelected(null)
-    bump()
+  async function onDelete(deal) {
+    if (!deal?.id || deletingId) return
+    setDeletingId(deal.id)
+    setError('')
+    try {
+      await webApi(`/deals/${deal.id}`, {
+        method: 'DELETE',
+        auth: true,
+      })
+      setDeals((list) => {
+        const next = list.filter((row) => row.id !== deal.id)
+        setSummary({
+          dealsCount: next.length,
+          dealAmountTotal: next.reduce((sum, row) => sum + (Number(row.dealAmount) || 0), 0),
+          brokerageTotal: next.reduce(
+            (sum, row) => sum + (Number(row.brokerageAmount) || 0),
+            0,
+          ),
+          expenseTotal: next.reduce((sum, row) => sum + getExpenseTotal(row), 0),
+        })
+        return next
+      })
+      if (selected?.id === deal.id) setSelected(null)
+    } catch (err) {
+      setError(err?.message || 'Could not delete deal.')
+    } finally {
+      setDeletingId('')
+    }
   }
 
   return (
@@ -182,17 +248,19 @@ export default function AgencyDeals() {
         </Link>
       </div>
 
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
+
       <div className="grid gap-3 sm:grid-cols-3 sm:gap-4">
         <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5">
           <p className="text-[11px] font-bold tracking-wide text-slate-400 uppercase">Closed deals</p>
           <p className="mt-2 font-display text-2xl font-extrabold text-slate-900 sm:text-3xl">
-            {summary.dealsCount}
+            {loading ? '…' : summary.dealsCount}
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-5">
           <p className="text-[11px] font-bold tracking-wide text-slate-400 uppercase">Deal amount total</p>
           <p className="mt-2 font-display text-xl font-extrabold text-slate-900 sm:text-2xl">
-            {formatPKR(summary.dealAmountTotal)}
+            {loading ? '…' : formatPKR(summary.dealAmountTotal)}
           </p>
         </div>
         <div className="rounded-2xl border border-brand/15 bg-brand-soft/50 p-4 shadow-sm sm:p-5">
@@ -201,13 +269,17 @@ export default function AgencyDeals() {
             Brokerage total
           </p>
           <p className="mt-2 font-display text-xl font-extrabold text-brand sm:text-2xl">
-            {formatPKR(summary.brokerageTotal)}
+            {loading ? '…' : formatPKR(summary.brokerageTotal)}
           </p>
         </div>
       </div>
 
       <div className="space-y-3 md:hidden">
-        {deals.length === 0 ? (
+        {loading ? (
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">
+            Loading deals…
+          </div>
+        ) : deals.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm font-semibold text-slate-500">
             No deals yet. Add your first closed deal.
           </div>
@@ -264,11 +336,12 @@ export default function AgencyDeals() {
                 </button>
                 <button
                   type="button"
+                  disabled={deletingId === deal.id}
                   onClick={() => onDelete(deal)}
-                  className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                  className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 px-2.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Delete
+                  {deletingId === deal.id ? '…' : 'Delete'}
                 </button>
               </div>
             </article>
@@ -291,7 +364,13 @@ export default function AgencyDeals() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {deals.length === 0 ? (
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-sm font-semibold text-slate-500">
+                    Loading deals…
+                  </td>
+                </tr>
+              ) : deals.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-10 text-center text-sm font-semibold text-slate-500">
                     No deals yet. Add your first closed deal.
@@ -329,11 +408,12 @@ export default function AgencyDeals() {
                         </button>
                         <button
                           type="button"
+                          disabled={deletingId === deal.id}
                           onClick={() => onDelete(deal)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          Delete
+                          {deletingId === deal.id ? '…' : 'Delete'}
                         </button>
                       </div>
                     </td>
@@ -346,7 +426,12 @@ export default function AgencyDeals() {
       </div>
 
       {selected ? (
-        <DealDetailModal deal={selected} onClose={() => setSelected(null)} onDelete={onDelete} />
+        <DealDetailModal
+          deal={selected}
+          onClose={() => setSelected(null)}
+          onDelete={onDelete}
+          deleting={deletingId === selected.id}
+        />
       ) : null}
     </div>
   )

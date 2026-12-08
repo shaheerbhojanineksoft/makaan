@@ -103,6 +103,7 @@ export function createClientQuery(payload) {
     name: String(payload.name || '').trim(),
     phone: String(payload.phone || '').trim(),
     email: String(payload.email || '').trim(),
+    preferredTime: String(payload.preferredTime || '').trim(),
     message: String(payload.message || '').trim(),
     createdAt: new Date().toISOString(),
   }

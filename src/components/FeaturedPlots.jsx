@@ -1,12 +1,55 @@
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowUpRight } from 'lucide-react'
 import SectionHeading from './ui/SectionHeading'
 import PlotCard from './PlotCard'
-import { getMergedPlots, useAgencyStore } from '../utils/agencyStore'
+import { webApi } from '../utils/api'
+import { useSession } from '../utils/session'
 
 export default function FeaturedPlots() {
-  useAgencyStore()
-  const plots = getMergedPlots().slice(0, 6)
+  const session = useSession()
+  const [plots, setPlots] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  const userCity =
+    session.role === 'user' ? String(session.account?.city || '').trim() : ''
+  const canAuth = session.role === 'user' && Boolean(session.accessToken)
+
+  useEffect(() => {
+    let cancelled = false
+
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const params = new URLSearchParams({ limit: '8' })
+        if (userCity) params.set('city', userCity)
+
+        const data = await webApi(`/plots/discover?${params.toString()}`, {
+          auth: canAuth,
+        })
+        if (cancelled) return
+
+        const items = Array.isArray(data?.items)
+          ? data.items
+          : Array.isArray(data)
+            ? data
+            : []
+        setPlots(items)
+      } catch (err) {
+        if (cancelled) return
+        setPlots([])
+        setError(err?.message || 'Could not load plots.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [userCity, canAuth])
 
   return (
     <section id="featured-plots" className="bg-white py-16 sm:py-20 lg:py-24">
@@ -25,11 +68,23 @@ export default function FeaturedPlots() {
           }
         />
 
-        <div className="mt-12 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-          {plots.map((plot) => (
-            <PlotCard key={plot.id} plot={plot} />
-          ))}
-        </div>
+        {loading ? (
+          <p className="mt-12 text-sm font-semibold text-slate-500">Loading plots…</p>
+        ) : error ? (
+          <div className="mt-12 rounded-2xl border border-rose-200 bg-rose-50 px-6 py-8 text-center">
+            <p className="text-sm font-semibold text-rose-700">{error}</p>
+          </div>
+        ) : plots.length === 0 ? (
+          <div className="mt-12 rounded-2xl border border-slate-200/80 bg-offwhite px-6 py-12 text-center">
+            <p className="text-sm font-semibold text-slate-500">No plots available yet.</p>
+          </div>
+        ) : (
+          <div className="mt-12 grid auto-rows-fr grid-cols-1 items-stretch gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {plots.map((plot) => (
+              <PlotCard key={plot.id || plot._id} plot={plot} />
+            ))}
+          </div>
+        )}
       </div>
     </section>
   )
